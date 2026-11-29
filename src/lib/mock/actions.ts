@@ -18,6 +18,8 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { activityEvents, chargeIncidents, chargeSchedules, manualChargeSessions, scheduleActions } from "@/lib/db/schema";
 import { planDeliveredNow } from "@/lib/scheduler/engine";
+import { resetKwhPerPercentCache } from "@/lib/scheduler/socTarget.server";
+import { resetLearnedPowerCache } from "@/lib/scheduler/powerHistory.server";
 
 // Server actions behind the /dev/mock control panel. Every one refuses to run
 // outside mock mode, so they can't touch real data even if called directly.
@@ -133,6 +135,12 @@ export async function mockResetAll(): Promise<void> {
   store.sim = new ChargerSim(new Date());
   store.log = [];
   await resetMockDb();
+  // The learned kWh per % and charge power are cached in the process for
+  // 10 min; without this a value learned from the data before the reset
+  // (e.g. "standard" right after "Ny installasjon") outlived it, so what a
+  // test saw depended on which tests ran on this server before it.
+  resetKwhPerPercentCache();
+  resetLearnedPowerCache();
   mockLog("info", "Alt nullstilt til startdata");
   revalidatePath("/", "layout");
 }

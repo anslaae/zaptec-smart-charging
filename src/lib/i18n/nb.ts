@@ -444,6 +444,12 @@ export const nb = {
       // (app) design copy said "tatt med i forbruket" -- the rule leaves those pairs out (DECISIONS D58)
       awayCharges: "{count} lading et annet sted er holdt utenfor forbruket og kostnaden.",
       awayChargesPlural: "{count} ladinger andre steder er holdt utenfor forbruket og kostnaden.",
+      // (app) D97: moved here from Innstillinger → Bil
+      perWeek: "Km per uke",
+      weekLabel: "uke {week}",
+      weekBar: "Uke {week}: {km} km",
+      weekBarNone: "Uke {week}: ingen måling",
+      homeConsumption: "Lading hjemme: ca. {value} kWh/100 km over {km} km (strøm fra veggen, med ladetap).",
     },
   },
   settings: {
@@ -485,15 +491,14 @@ export const nb = {
       gridNightSub: "22–06 og lørdag–søndag",
       gridNotSet: "Ikke lagt inn",
       gridHelp: "Energileddet fra nettselskapets prisliste, med avgifter og mva. La begge stå tomme for å regne uten nettleie.",
-      // (app) where the numbers come from (Elvia tariffblad 1.0, 1 Jul 2026; regjeringen.no)
+      // (app) where the numbers come from (regjeringen.no; the household's grid company Everket AS, D93)
       sourceTitle: "Hvor kommer tallene fra?",
       sourceNorgespris: "Norgespris: 40 øre/kWh + 25 % mva = 50 øre/kWh (1. okt. 2025 – 31. des. 2026).",
-      sourceElvia:
-        "Nettleie: Elvias standard tariff for forbrukerkunder fra 1. juli 2026 – 46,40 øre/kWh hverdager 06–22 og 31,40 øre/kWh natt, helg og helligdager, inkl. Enova-avgift, elavgift og mva.",
+      sourceGrid:
+        "Nettleie: Everket AS (Notodden) – 34,2 øre/kWh, samme pris dag, natt og helg, inkl. avgifter og mva. Strømprisen som er lagt inn er 55,2 øre/kWh.",
       sourceFixed:
         "Fastleddet (fra 150 kr/mnd, etter de tre høyeste timene i måneden) avhenger ikke av kWh og er ikke med i kostnaden per lading.",
       sourceEstimate: "Kostnaden er et anslag: strømmen fordeles jevnt over ladetiden for å finne andelen dag og natt.",
-      sourceLink: "Elvias nettleiepriser ↗",
       gridSaved: "Nettleie er lagret",
       gridInvalid: "Fyll inn begge prisene (0–20 kr/kWh), eller la begge stå tomme.",
     },
@@ -569,6 +574,37 @@ export const nb = {
       thisMonthValueOne: "1 lading",
       lastChargeSubNoCost: "{kwh} kWh · {kind}",
       none: "–",
+      // (app) D94: Lading and Kjøring, from data the app already stores
+      charging: "Lading",
+      learnedPower: "Ladeeffekt",
+      kwhPerPercent: "Energi per prosent",
+      kwhPerPercentValue: "{value} kWh per %",
+      learnedFrom: "lært fra {count} ladinger",
+      learnedFromOne: "lært fra 1 lading",
+      standard: "standard",
+      standardPercent: "standard (batteriet ÷ 100)",
+      recent: "Siste ladinger",
+      recentKwh: "{kwh} kWh",
+      recentSub: "{from} → {to} · {kpp} kWh per %",
+      recentNoReading: "ingen måling før og etter",
+      noCharges: "Ingen ladinger ennå",
+      // (app) D97: the car's own readings as plots (km per week etc. moved to Innsikt)
+      readings: "Målinger fra bilen",
+      range: "Vis siste",
+      rangeOption: "{days} d",
+      rangeOptionLabel: "Siste {days} dager",
+      battery: "Batteri",
+      latestBattery: "{percent} · målt {when}",
+      latestOdometer: "{km} km · målt {when}",
+      batteryPlot: "Batterinivå siste {days} dager: {count} målinger",
+      batterySummary: "{count} målinger siste {days} dager, mellom {min} og {max}. Siste {latest}, målt {when}.",
+      odometerPlot: "Km-stand siste {days} dager: {count} målinger",
+      odometerSummary: "{count} målinger siste {days} dager, fra {first} km til {last} km.",
+      noReadings: "Ingen målinger siste {days} dager",
+      chargingShade: "Skravert: lading",
+      today: "i dag",
+      chargingFootnote: "Energi per prosent er strøm fra veggen per prosent batteriet steg, fra bilens egne målinger før og etter en lading uten kjøring imellom. Nyere ladinger teller mest.",
+      readingsFootnote: "Hvert punkt er én måling bilen sendte via Smartcar, på tidspunktet bilen målte den.",
     },
     charger: {
       estimateTitle: "Regner med",
@@ -744,7 +780,11 @@ export const nb = {
     readyWeekend: "Klar til, helg",
     cheapest: "Billigst: natt 22–06 og helg · {price} øre/kWh",
     dearest: "Dyrest: hverdager 06–22 · {price} øre/kWh",
-    priceNote: "Norgespris + nettleie Elvia. Unngår alltid kveldstoppen 16–21.",
+    // (app) D93: Everket's nettleie is the same day and night
+    flatPrice: "Samme pris hele døgnet · {price} øre/kWh",
+    priceNote: "Norgespris + nettleie Everket. Unngår alltid kveldstoppen 16–21.",
+    // (app) D93 review: other day/night rates are someone's own entry, so no grid company is named
+    priceNoteSplit: "Norgespris + nettleie. Unngår alltid kveldstoppen 16–21.",
     save: "Lagre",
     expired: "utløpt",
     // (app) both automatic choices charge to the same target % (owner decision D51)

@@ -84,6 +84,11 @@ function OnPluginSheet({ data, onClose }: { data: OnPluginSettingData; onClose: 
   const [target, setTarget] = useState(data.smartTargetPercent);
   const [weekday, setWeekday] = useState(data.smartReadyByWeekday);
   const [weekend, setWeekend] = useState(data.smartReadyByWeekend);
+  // D93: a flat grid tariff (Everket) has no cheap and dear hours to name.
+  const flat =
+    data.cheapestNokPerKwh != null &&
+    data.dearestNokPerKwh != null &&
+    Math.abs(data.cheapestNokPerKwh - data.dearestNokPerKwh) < 0.0005;
   const [pending, startTransition] = useTransition();
 
   // No confirm or "Hvor lenge?" (owner decision D51): the choice applies to
@@ -186,9 +191,15 @@ function OnPluginSheet({ data, onClose }: { data: OnPluginSettingData; onClose: 
           <p className="text-xs text-muted">{o.targetNote}</p>
           {mode === "smart" && data.cheapestNokPerKwh != null && data.dearestNokPerKwh != null && (
             <div className="text-xs text-muted">
-              <p>{fill(o.cheapest, { price: ore(data.cheapestNokPerKwh) })}</p>
-              <p>{fill(o.dearest, { price: ore(data.dearestNokPerKwh) })}</p>
-              <p className="mt-1">{o.priceNote}</p>
+              {flat ? (
+                <p>{fill(o.flatPrice, { price: ore(data.cheapestNokPerKwh) })}</p>
+              ) : (
+                <>
+                  <p>{fill(o.cheapest, { price: ore(data.cheapestNokPerKwh) })}</p>
+                  <p>{fill(o.dearest, { price: ore(data.dearestNokPerKwh) })}</p>
+                </>
+              )}
+              <p className="mt-1">{flat ? o.priceNote : o.priceNoteSplit}</p>
             </div>
           )}
         </div>

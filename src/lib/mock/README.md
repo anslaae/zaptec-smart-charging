@@ -34,10 +34,11 @@ Linked from the amber banner at the top of every page.
 ## UI tests
 
 ```bash
-npm run test:ui       # Playwright, e2e/redesign.spec.ts
+npm run test:e2e:smoke   # the @smoke tests, ~25 s
+npm run test:e2e         # all of e2e/*.spec.ts, ~80 s
 ```
 
-Runs the redesign flows (plan sheet, Forvarm, Lad nå push action, plug-in push, Historikk, Innsikt, automatic charging, lending, price) against this mock server, starting it if it isn't running. Uses the installed Microsoft Edge, so there's no browser download. Tests share one in-memory database and run one at a time; the suite resets the mock data first.
+Playwright starts its own mock servers for this, one per worker (ports 3101+, `scripts/e2e-server.mjs`: `next start` on a production build of mock mode), so each worker has its own in-memory database and charger and doesn't touch a `dev:mock` you have open on 3100. `E2E_BASE_URL=http://localhost:3100 npm run test:e2e` runs against that one instead (one worker; it resets its data). Uses the installed Microsoft Edge, so there's no browser download. See HANDOVER.md → Testing.
 
 ## What's simulated, and where
 

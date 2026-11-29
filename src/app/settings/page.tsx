@@ -149,17 +149,9 @@ export default async function SettingsPage() {
           </summary>
           <div className="flex flex-col gap-1.5 pb-1">
             <p>{nb.settings.price.sourceNorgespris}</p>
-            <p>{nb.settings.price.sourceElvia}</p>
+            <p>{nb.settings.price.sourceGrid}</p>
             <p>{nb.settings.price.sourceFixed}</p>
             <p>{nb.settings.price.sourceEstimate}</p>
-            <a
-              href="https://www.elvia.no/nettleie/alt-om-nettleiepriser/nettleiepriser-for-privatkunder/"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-semibold text-accent"
-            >
-              {nb.settings.price.sourceLink}
-            </a>
           </div>
         </details>
       </Section>

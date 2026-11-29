@@ -12,6 +12,8 @@
     "db:migrate": "drizzle-kit migrate",
     "db:add-user": "tsx scripts/add-user.mts",
     "dev:mock": "node scripts/dev-mock.mjs",
+    "test:e2e": "playwright test",
+    "test:e2e:smoke": "playwright test --grep @smoke",
     "test:ui": "playwright test"
   },
   "dependencies": {

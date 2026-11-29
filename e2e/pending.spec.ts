@@ -1,18 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
+import { setupMockServer } from "./support/mock";
 
 // D80: one loading pattern on every screen. The server is slowed down here
 // (each client-side navigation / refresh request waits SLOW_MS) so the
 // in-between states are long enough to see.
 
 const SLOW_MS = 1_500;
-
-async function login(page: Page) {
-  await page.goto("/login");
-  if (page.url().endsWith("/login")) {
-    await page.getByRole("button", { name: "Roger" }).click();
-    await page.waitForURL((url) => !url.pathname.startsWith("/login"));
-  }
-}
 
 /** Delays the app's RSC requests (navigations and router.refresh), not page loads. */
 async function slowServer(page: Page, match: (url: URL) => boolean = () => true) {
@@ -29,9 +22,7 @@ async function slowServer(page: Page, match: (url: URL) => boolean = () => true)
 
 const bar = (page: Page) => page.getByTestId("progress-bar");
 
-test.beforeEach(async ({ page }) => {
-  await login(page);
-});
+setupMockServer();
 
 test("D80: tapping År shows at once, keeps the month dimmed, then shows the year", async ({ page }) => {
   await page.goto("/insights");
@@ -94,8 +85,10 @@ test("D80: a tab whose screen isn't cached shows that screen's own placeholder a
       await route.continue();
     },
   );
-  await page.goto("/insights");
-  await expect(page.getByRole("heading", { name: "Innsikt" })).toBeVisible();
+  // Start on Hjem: the production router keeps the page it loaded (staleTimes),
+  // so the tabs tapped below must be ones this page hasn't shown yet.
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   const menu = page.getByRole("navigation", { name: "Hovedmeny" });
 
   for (const [tab, screen, heading] of [

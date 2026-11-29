@@ -167,3 +167,39 @@ describe("D87 through the tick: Smart row", () => {
     expect(logged.map((r) => r.event)).toEqual(expect.arrayContaining(["smart_started", "plan_completed"]));
   });
 });
+
+describe("D96 through the tick: a lagging meter", () => {
+  it("553 every 10 min: the plan completes when the projection crosses the target (not up to 10 min late), one stop, nothing after", async () => {
+    sim().meterStepMs = 10 * 60_000;
+    await insertUserPlan({ targetEnergyKwh: "2.00", readyBy: at(10) }); // due at once; 2 kWh at 7.1 kW ≈ 16.9 min of drawing
+    await tick(); // minute 1: resume
+    expect(commands()).toEqual([expect.stringContaining("ResumeCharging")]);
+    let completedAt: number | null = null;
+    for (let minute = 2; minute <= 30 && completedAt == null; minute++) {
+      await tick();
+      if ((await plan()).status === "completed") completedAt = minute;
+    }
+    // Drawing since minute 1: 2.01 kWh at minute 18 (1.89 at 17). The meter last
+    // reported at minute 11 (1.18 kWh) and would next report at minute 21.
+    expect(completedAt).toBe(18);
+    expect(commands()).toHaveLength(2);
+    expect(commands()[1]).toContain("StopChargingFinal");
+    // What's stored stays measured: the meter's own value, not the projection.
+    expect(Number((await plan()).lastObservedSessionEnergyKwh)).toBeLessThan(1.5);
+    for (let i = 0; i < 5; i++) await tick();
+    expect(commands()).toHaveLength(2);
+    expect(pushes().filter((p) => p.includes("Bilen er klar"))).toHaveLength(1);
+  });
+
+  it("without the projection's timestamp (meter live), it completes at the measured crossing as before", async () => {
+    await insertUserPlan({ targetEnergyKwh: "2.00", readyBy: at(10) });
+    await tick();
+    let completedAt: number | null = null;
+    for (let minute = 2; minute <= 30 && completedAt == null; minute++) {
+      await tick();
+      if ((await plan()).status === "completed") completedAt = minute;
+    }
+    expect(completedAt).toBe(18);
+    expect(commands()).toHaveLength(2);
+  });
+});

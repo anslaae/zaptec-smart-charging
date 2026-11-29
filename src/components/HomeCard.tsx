@@ -178,7 +178,7 @@ function stateView(data: HomeCardData): View {
       ? Math.max(0, schedule.targetEnergyKwh - planDeliveredKwh)
       : null;
 
-  const battery = estimateBattery({
+  const estimated = estimateBattery({
     reading: data.stateOfCharge
       ? { percent: data.stateOfCharge.percent, oemUpdatedAt: new Date(data.stateOfCharge.oemUpdatedAtIso) }
       : null,
@@ -189,6 +189,13 @@ function stateView(data: HomeCardData): View {
     chargeDurationSeconds: state.chargeDurationSeconds,
     remainingPlanKwh,
   });
+  // The ring's "mål" is the plan's own target % when it has one: turning the
+  // plan's kWh back into % with the capacity disagreed with the learned kWh
+  // per % the plan was made with (D92/D97).
+  const battery =
+    remainingPlanKwh != null && schedule?.targetPercent != null && estimated.percent != null
+      ? { ...estimated, targetPercent: schedule.targetPercent }
+      : estimated;
   const measuredCaption = battery.measuredAt ? fill(nb.battery.measured, { time: formatTime(battery.measuredAt) }) : null;
 
   const percentRing = (): RingMode => {

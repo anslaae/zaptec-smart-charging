@@ -1,6 +1,7 @@
 import { PendingLink } from "@/components/Pending";
 import { formatNumber } from "@/lib/datetime";
 import { fill, nb } from "@/lib/i18n/nb";
+import type { WeekKm } from "@/lib/ui/carCharger";
 
 // Pieces shared by the Innsikt month and year views (HANDOFF §5, §6c, §6d).
 
@@ -178,4 +179,40 @@ export function PriceNote({ grid }: { grid: boolean }) {
 /** "+12 %" / "−3 %" / "±0 %", with U+202F before the % (owner, 2026-11-13). */
 export function signedPercent(change: number): string {
   return `${change > 0 ? "+" : change < 0 ? "−" : "±"}${Math.abs(change)} %`;
+}
+
+/** Km per week (D97, moved from Innstillinger → Bil): Innsikt's bar style, the newest week dashed while it's still running. */
+export function WeekBars({ weeks }: { weeks: WeekKm[] }) {
+  const td = t.drive;
+  const max = Math.max(1, ...weeks.map((w) => w.km ?? 0));
+  if (weeks.every((w) => w.km == null)) return null;
+  return (
+    <div className="mt-3 border-t border-divider pt-3">
+      <h3 className="text-xs text-muted">{td.perWeek}</h3>
+      <div role="list" aria-label={td.perWeek} className="mt-2 flex h-28 items-stretch gap-2" data-testid="week-bars">
+        {weeks.map((w) => {
+          const km = w.km ?? 0;
+          return (
+            <div
+              key={w.weekStart}
+              role="listitem"
+              aria-label={w.km != null ? fill(td.weekBar, { week: w.week, km: formatNumber(km, 0) }) : fill(td.weekBarNone, { week: w.week })}
+              className="flex min-w-0 flex-1 flex-col items-center gap-1"
+            >
+              <div className="flex w-full flex-1 flex-col items-center justify-end gap-1">
+                {w.km != null && <span className="text-[10px] text-muted tabular-nums">{formatNumber(km, 0)}</span>}
+                <div
+                  className={`w-full rounded-t-[3px] ${w.current ? "border border-b-0 border-dashed border-accent bg-accent-tint" : "bg-bar-muted"}`}
+                  style={{ height: km > 0 ? `${Math.max(4, (km / max) * 100)}%` : w.current ? "4px" : 0 }}
+                />
+              </div>
+              <span aria-hidden className="text-[11px] text-muted">
+                {fill(td.weekLabel, { week: w.week })}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }

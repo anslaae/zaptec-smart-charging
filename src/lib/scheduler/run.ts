@@ -37,6 +37,7 @@ import { AUTOMATION_PAUSED_REASON } from "./loopGuard";
 import { applyPreheatHold, preheatHoldActive } from "./preheatHold";
 import { checkHoldPower, checkPreheatSessionPower } from "./preheatPower.server";
 import { logChargerStates } from "./stateLog.server";
+import { reachedWithLag } from "./projectedEnergy";
 import { recordCompletedSessions } from "./completedSessions.server";
 import { loadLoopGuard, NEW_SESSION_ACTION } from "./loopGuard.server";
 import { syncIncidents } from "@/lib/incidents/sync.server";
@@ -322,7 +323,8 @@ async function enforceAuthorizedCharging(
         if (check.kind === "retarget") tracked = { ...tracked, targetKwh: check.targetKwh.toFixed(2), socAdjust: check.adjust };
       }
       const target = tracked.kind === "automatic" && tracked.targetKwh != null ? Number(tracked.targetKwh) : null;
-      if (readingPercent != null || (target != null && (deliveredKwh(tracked) ?? 0) >= target)) {
+      // D96: the same lag-aware completion check as plans (measured kWh stays what is stored).
+      if (readingPercent != null || reachedWithLag({ deliveredKwh: deliveredKwh(tracked) ?? 0, targetKwh: target, state, now: now0 })) {
         await sendChargerCommand(charger.id, ZaptecCommand.StopChargingFinal).catch(() => undefined);
         await closeSession(tracked);
         await logActivity(charger.id, charger.name, ActivityType.AutomaticCompleted, {
@@ -587,6 +589,16 @@ export async function runSchedulerTick(): Promise<{ processed: number; skipped?:
             now,
             learnedPowerKw,
           );
+      // D96: Zaptec's session energy lags by minutes. For the "complete"
+      // decision only, add what the car drew since it was reported (measured
+      // kW, capped at 15 min and 1 kWh, only while drawing). Completion is
+      // terminal: the one final stop below, then the row is closed.
+      if (
+        decision.action !== "complete" &&
+        reachedWithLag({ deliveredKwh: effectiveState.sessionEnergyKwh ?? 0, targetKwh, state, now })
+      ) {
+        decision = { action: "complete" };
+      }
 
       // D67: Forvarm's hold keeps the power on -- no pause, no stop at the
       // target -- until it ends; then the plan decides as usual. A hold that

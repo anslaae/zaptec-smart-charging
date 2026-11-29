@@ -3,8 +3,10 @@
 // official nationwide nettleie API (see HANDOVER.md), so the rates come from
 // the household's grid company price list, entered in Innstillinger.
 //
-// Most Norwegian grid companies (Elvia included) charge a lower energiledd at
-// night (22-06), at weekends and on public holidays; that's the split used here. The monthly capacity charge
+// Many Norwegian grid companies charge a lower energiledd at night (22-06), at
+// weekends and on public holidays; the two rates model that split. This
+// household's grid company, Everket AS (Notodden), charges the same rate at
+// all hours, so both rates are equal and the split does nothing (D93). The monthly capacity charge
 // (kapasitetsledd) isn't per kWh and isn't included. Pure, unit tested.
 
 import { HOUSEHOLD_TIME_ZONE, zonedDateKey } from "@/lib/datetime";
@@ -37,7 +39,7 @@ const weekdayHour = new Intl.DateTimeFormat("en-GB", {
   timeZone: HOUSEHOLD_TIME_ZONE,
 });
 
-/** Weekend or public holiday on the Oslo calendar (Elvia's low rate all day; Smart lading's weekend ready-by). */
+/** Weekend or public holiday on the Oslo calendar: Smart lading's weekend ready-by, and the low grid rate where a tariff has one. */
 export function isWeekendOrHoliday(date: Date): boolean {
   const parts = Object.fromEntries(weekdayHour.formatToParts(date).map((p) => [p.type, p.value]));
   return parts.weekday === "Sat" || parts.weekday === "Sun" || isNorwegianHoliday(zonedDateKey(date, HOUSEHOLD_TIME_ZONE));

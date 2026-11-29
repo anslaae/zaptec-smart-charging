@@ -86,6 +86,12 @@ export function readingDecision(input: {
   deliveredKwh: number;
   /** See deliveredAtReading; null = no measured history, so no drift correction. */
   deliveredAtReadingKwh: number | null;
+  /**
+   * The % the target kWh aims at (D92: a point under targetPercent); the
+   * drift baseline and the new target use it. targetPercent stays the % a
+   * reading must reach to complete. Defaults to targetPercent.
+   */
+  aimPercent?: number;
   /** The current target kWh; null = none (charge until the car stops). */
   targetKwh: number | null;
   kwhPerPercent: number;
@@ -122,7 +128,7 @@ export function readingDecision(input: {
     return { kind: "none", why: "no baseline" };
   }
 
-  const wanted = atReading + (targetPercent - reading.percent) * kpp;
+  const wanted = atReading + ((input.aimPercent ?? targetPercent) - reading.percent) * kpp;
   const ceiling = atReading + (100 - reading.percent) * kpp;
   let targetKwh = Math.min(wanted, ceiling);
   // Drift never ends a plan (only a measured reading >= target does): it
@@ -143,56 +149,203 @@ export function readingDecision(input: {
   };
 }
 
-// --- Learned kWh per battery % ----------------------------------------------
 
-/** A reading this close before a plan started / after it ended brackets it. */
-export const BRACKET_MS = 90 * 60_000;
+// --- Learned kWh per battery % (D86, reworked in D92) --------------------------
+
 export const KWH_PER_PERCENT_SAMPLES = 10;
 export const KWH_PER_PERCENT_MIN_SAMPLES = 3;
 /** Fewer points than this between the readings is too coarse (1 % steps) to learn from. */
 export const MIN_DELTA_PERCENT = 5;
+/** The "before" reading: the latest one at most this long before charging started… */
+export const BEFORE_MAX_MS = 24 * 3_600_000;
+/** …or this soon after it (the car often reports as charging begins: ≤ ~0.4 kWh in). */
+export const BEFORE_GRACE_MS = 5 * 60_000;
+/** The "after" reading: the first one at most this long after the charge ended. */
+export const AFTER_MAX_MS = 3 * 3_600_000;
+/** No driving in between: the odometer moved at most this much (≈ 0.3 kWh, under the 1 % reading step). */
+export const MAX_DRIVEN_KM = 2;
+/** Without an odometer on both readings, only the old ±90 min bracket counts. */
+export const NO_ODOMETER_MAX_MS = 90 * 60_000;
+/** Newer samples weigh more (battery temperature changes with the season): a sample's weight halves every this many days. */
+export const SAMPLE_HALF_LIFE_DAYS = 14;
+/** Plans aim this many points under the target %, so they land just under rather than over (D92). */
+export const AIM_UNDER_POINTS = 1;
+
+/** The % a plan aims at for a target: a point under, except at 100 % (a full charge stays full). */
+export function aimPercent(targetPercent: number): number {
+  return targetPercent >= 100 ? targetPercent : targetPercent - AIM_UNDER_POINTS;
+}
 
 export interface KwhPerPercentSample {
-  /** Wall kWh the plan delivered. */
+  /** Wall kWh the charge delivered (measured). */
   kwh: number;
   deltaPercent: number;
+  /** When the charge ended; with `now`, newer samples weigh more. */
+  endedAt?: Date;
+}
+
+/** A car reading with the odometer of the same delivery (null when it had none). */
+export interface CarReadingPoint {
+  percent: number;
+  at: Date;
+  odometerKm: number | null;
+}
+
+/**
+ * Weighted median. No sample decides alone: each weight is capped at the sum
+ * of the others (with few samples the newest would otherwise simply win).
+ * When the cumulative weight lands exactly on half, the two middle values are
+ * averaged, as an ordinary median does.
+ */
+export function weightedMedian(items: { value: number; weight: number }[]): number {
+  const total = items.reduce((sum, i) => sum + i.weight, 0);
+  const capped = items.map((i) => ({ value: i.value, weight: Math.min(i.weight, total - i.weight) }));
+  const sorted = capped.sort((a, b) => a.value - b.value);
+  const half = sorted.reduce((sum, i) => sum + i.weight, 0) / 2;
+  const eps = 1e-9 * Math.max(1, half);
+  let acc = 0;
+  for (let k = 0; k < sorted.length; k++) {
+    acc += sorted[k].weight;
+    if (Math.abs(acc - half) <= eps && k + 1 < sorted.length) return (sorted[k].value + sorted[k + 1].value) / 2;
+    if (acc > half) return sorted[k].value;
+  }
+  return sorted[sorted.length - 1].value;
 }
 
 /**
  * kWh from the wall per battery %: the median of the newest
  * KWH_PER_PERCENT_SAMPLES samples, with at least KWH_PER_PERCENT_MIN_SAMPLES,
- * clamped to [0.8, 1.2] × capacity/100. Otherwise capacity/100.
- * `samples` newest first.
+ * clamped to [0.8, 1.2] × capacity/100. Otherwise capacity/100. With `now`
+ * and dated samples the median is weighted toward recent charges (half-life
+ * SAMPLE_HALF_LIFE_DAYS). `samples` newest first.
  */
-export function learnKwhPerPercent(samples: KwhPerPercentSample[], capacityKwh: number): number {
+export function learnKwhPerPercent(samples: KwhPerPercentSample[], capacityKwh: number, now?: Date): number {
   const nominal = capacityKwh / 100;
-  const values = samples
-    .filter((s) => s.kwh > 0 && s.deltaPercent >= MIN_DELTA_PERCENT)
-    .slice(0, KWH_PER_PERCENT_SAMPLES)
-    .map((s) => s.kwh / s.deltaPercent);
-  if (values.length < KWH_PER_PERCENT_MIN_SAMPLES) return nominal;
-  const m = median(values)!;
+  const usable = samples.filter((s) => s.kwh > 0 && s.deltaPercent >= MIN_DELTA_PERCENT).slice(0, KWH_PER_PERCENT_SAMPLES);
+  if (usable.length < KWH_PER_PERCENT_MIN_SAMPLES) return nominal;
+  const weighted = now != null && usable.every((s) => s.endedAt != null);
+  const m = weighted
+    ? weightedMedian(
+        usable.map((s) => ({
+          value: s.kwh / s.deltaPercent,
+          weight: 0.5 ** (Math.max(0, now.getTime() - s.endedAt!.getTime()) / (SAMPLE_HALF_LIFE_DAYS * 86_400_000)),
+        })),
+      )
+    : median(usable.map((s) => s.kwh / s.deltaPercent))!;
   return Math.min(1.2 * nominal, Math.max(0.8 * nominal, m));
 }
 
 /**
- * The reading pair around one plan: the latest at most BRACKET_MS before it
- * started and the earliest at most BRACKET_MS after it ended. Null when
- * either side is missing. `readings` in any order.
+ * The reading pair around one charge (D92), from readings the car actually
+ * produces. Before: the latest reading up to BEFORE_MAX_MS before the start
+ * (or within BEFORE_GRACE_MS after it). After: the first reading up to
+ * AFTER_MAX_MS after the end. The car must not have been driven between them
+ * (odometer moved ≤ MAX_DRIVEN_KM; without an odometer on both, the before
+ * reading must be ≤ NO_ODOMETER_MAX_MS old), and no other charge may overlap
+ * the span between them. Null otherwise. `readings` and `others` in any order.
  */
-export function bracketReadings(
-  readings: BatteryReading[],
-  startedAt: Date,
-  endedAt: Date,
-): { before: BatteryReading; after: BatteryReading } | null {
-  const s = startedAt.getTime();
-  const e = endedAt.getTime();
-  let before: BatteryReading | null = null;
-  let after: BatteryReading | null = null;
+export function chargeReadings(
+  readings: CarReadingPoint[],
+  charge: { startedAt: Date; endedAt: Date },
+  others: { startedAt: Date; endedAt: Date | null }[] = [],
+): { before: CarReadingPoint; after: CarReadingPoint } | null {
+  const s = charge.startedAt.getTime();
+  const e = charge.endedAt.getTime();
+  let before: CarReadingPoint | null = null;
+  let after: CarReadingPoint | null = null;
   for (const r of readings) {
-    const t = r.oemUpdatedAt.getTime();
-    if (t <= s && t >= s - BRACKET_MS && (!before || t > before.oemUpdatedAt.getTime())) before = r;
-    if (t >= e && t <= e + BRACKET_MS && (!after || t < after.oemUpdatedAt.getTime())) after = r;
+    const t = r.at.getTime();
+    if (t <= s + BEFORE_GRACE_MS && t >= s - BEFORE_MAX_MS && t < e && (!before || t > before.at.getTime())) before = r;
+    if (t >= e && t <= e + AFTER_MAX_MS && (!after || t < after.at.getTime())) after = r;
   }
-  return before && after ? { before, after } : null;
+  if (!before || !after) return null;
+  if (before.odometerKm != null && after.odometerKm != null) {
+    if (Math.abs(after.odometerKm - before.odometerKm) > MAX_DRIVEN_KM) return null;
+  } else if (s - before.at.getTime() > NO_ODOMETER_MAX_MS) {
+    return null;
+  }
+  const from = before.at.getTime();
+  const to = after.at.getTime();
+  const overlapping = others.some((o) => {
+    if (o.startedAt.getTime() === s && o.endedAt?.getTime() === e) return false; // the charge itself
+    return o.startedAt.getTime() < to && (o.endedAt?.getTime() ?? Infinity) > from;
+  });
+  return overlapping ? null : { before, after };
+}
+
+/** A charge the learner may use (`counts`: this car, energy into its battery) or must avoid overlapping. */
+export interface LearnCharge {
+  id: string;
+  startedAt: Date;
+  endedAt: Date | null;
+  /** Measured wall kWh; null when unknown. */
+  kwh: number | null;
+  counts: boolean;
+}
+
+export type LearnedSample = KwhPerPercentSample & {
+  id: string;
+  startedAt: Date;
+  endedAt: Date;
+  before: CarReadingPoint;
+  after: CarReadingPoint;
+};
+
+/** The samples behind the learned kWh per % (D92), newest first: one per counting charge with a clean reading pair. */
+export function kwhPerPercentSamples(charges: LearnCharge[], readings: CarReadingPoint[]): LearnedSample[] {
+  const samples: LearnedSample[] = [];
+  for (const charge of charges) {
+    if (!charge.counts || charge.endedAt == null || charge.kwh == null || charge.kwh <= 0) continue;
+    const others = charges.filter((o) => o.id !== charge.id && (o.kwh == null || o.kwh >= 0.1));
+    const pair = chargeReadings(readings, { startedAt: charge.startedAt, endedAt: charge.endedAt }, others);
+    if (!pair) continue;
+    samples.push({
+      id: charge.id,
+      kwh: charge.kwh,
+      deltaPercent: pair.after.percent - pair.before.percent,
+      startedAt: charge.startedAt,
+      endedAt: charge.endedAt,
+      before: pair.before,
+      after: pair.after,
+    });
+  }
+  return samples.sort((a, b) => b.endedAt.getTime() - a.endedAt.getTime());
+}
+
+/** A vehicle_telemetry row as stored: a full snapshot, so one signal may be carried forward from an older delivery. */
+export interface TelemetryRow {
+  percent: number | null;
+  batteryReportedAt: Date | null;
+  odometerKm: number | null;
+  odometerReportedAt: Date | null;
+  createdAt: Date;
+}
+
+/** The odometer only belongs to a battery reading when both were reported within this of each other. */
+export const SAME_DELIVERY_MS = 10 * 60_000;
+
+/**
+ * Readings for the learner from stored telemetry (D92 review): one per
+ * battery report (rows repeating a carried-forward battery value are
+ * dropped, keeping the earliest stored), and the odometer only when it was
+ * reported with that battery value -- a carried-forward odometer could pair
+ * a pre-drive % with a post-drive km (or the reverse).
+ */
+export function readingPointsFromTelemetry(rows: TelemetryRow[]): CarReadingPoint[] {
+  const byReport = new Map<number, TelemetryRow>();
+  for (const row of rows) {
+    if (row.percent == null || row.batteryReportedAt == null) continue;
+    const key = row.batteryReportedAt.getTime();
+    const seen = byReport.get(key);
+    if (!seen || row.createdAt.getTime() < seen.createdAt.getTime()) byReport.set(key, row);
+  }
+  return [...byReport.values()]
+    .map((row) => {
+      const sameDelivery =
+        row.odometerKm != null &&
+        row.odometerReportedAt != null &&
+        Math.abs(row.odometerReportedAt.getTime() - row.batteryReportedAt!.getTime()) <= SAME_DELIVERY_MS;
+      return { percent: row.percent!, at: row.batteryReportedAt!, odometerKm: sameDelivery ? row.odometerKm : null };
+    })
+    .sort((a, b) => a.at.getTime() - b.at.getTime());
 }

@@ -116,6 +116,8 @@ export interface ChargerState {
   chargeCurrentSetAmps: number | null;
   instantPowerWatts: number | null;
   sessionEnergyKwh: number | null;
+  /** D96: when Zaptec last reported sessionEnergyKwh (553's own timestamp, ISO UTC); it lags the real energy. */
+  sessionEnergyObservedAt?: string | null;
   observedAt: string | null;
   // GUID of whatever session is current (plugged-in or charging); used to
   // link a schedule to its real Zaptec session once that session appears in

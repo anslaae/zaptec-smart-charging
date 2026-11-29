@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activePowerSource, carConnection, circuitLimit, powerSpread } from "./carCharger";
+import { activePowerSource, axisTicks, batterySeries, carConnection, odometerSeries, plotDays, circuitLimit, isoWeek, kmBetween, kwhPer100Km, odometerAt, powerSpread, weeklyKm } from "./carCharger";
 import { smartPreview } from "./smartPreview";
 
 describe("activePowerSource", () => {
@@ -82,5 +82,121 @@ describe("smartPreview", () => {
 
   it("no window when already at the target", () => {
     expect(smartPreview({ ...base, socPercent: 85 }).window).toBeNull();
+  });
+});
+
+describe("Bil: Kjøring (D94)", () => {
+  const at = (iso: string) => new Date(iso);
+  const odo = (iso: string, km: number | null) => ({ at: at(iso), odometerKm: km });
+  const readings = [
+    odo("2026-11-01T07:00:00Z", 1000),
+    odo("2026-11-08T19:00:00Z", 1100),
+    odo("2026-11-09T07:00:00Z", 1100),
+    odo("2026-11-10T19:00:00Z", 1180),
+    odo("2026-11-12T19:00:00Z", null),
+    odo("2026-11-16T19:00:00Z", 1250),
+  ];
+
+  it("odometerAt and kmBetween use the last reading before each end", () => {
+    expect(odometerAt(readings, at("2026-11-09T00:00:00Z"))).toBe(1100);
+    expect(odometerAt(readings, at("2026-10-01T00:00:00Z"))).toBeNull();
+    // Week of Mon 9 Nov: from 1100 (before) to 1180 (last inside).
+    expect(kmBetween(readings, at("2026-11-08T23:00:00Z"), at("2026-11-15T23:00:00Z"))).toBe(80);
+    // No reading inside: null; no reading before: the first one inside is the start.
+    expect(kmBetween(readings, at("2026-11-20T00:00:00Z"), at("2026-11-27T00:00:00Z"))).toBeNull();
+    expect(kmBetween(readings, at("2026-10-30T00:00:00Z"), at("2026-11-09T00:00:00Z"))).toBe(100);
+  });
+
+  it("weeklyKm: one entry per week, oldest first, ISO week numbers, the current week last", () => {
+    const weekStarts = ["2026-11-02", "2026-11-09", "2026-11-16"].map((key) => ({ key, at: at(`${key}T00:00:00+01:00`) }));
+    const weeks = weeklyKm(readings, weekStarts, at("2026-11-18T12:00:00Z"));
+    expect(weeks.map((w) => [w.week, w.km, w.current])).toEqual([
+      [45, 100],
+      [46, 80],
+      [47, 70],
+    ].map(([week, km], i) => [week, km, i === 2]));
+    expect(isoWeek("2026-12-28")).toBe(53);
+    expect(isoWeek("2027-01-04")).toBe(1);
+  });
+
+  it("kwhPer100Km: each charge refills the km since the previous one; null under 50 km", () => {
+    const charges = [
+      { startedAt: at("2026-11-08T22:00:00Z"), endedAt: at("2026-11-09T05:00:00Z"), kwh: 20 },
+      { startedAt: at("2026-11-12T22:00:00Z"), endedAt: at("2026-11-13T03:00:00Z"), kwh: 12 },
+      { startedAt: at("2026-11-17T22:00:00Z"), endedAt: at("2026-11-18T02:00:00Z"), kwh: 11 },
+    ];
+    // 1100 -> 1180 (80 km, 12 kWh), 1180 -> 1250 (70 km, 11 kWh): 23 kWh / 150 km.
+    const c = kwhPer100Km(charges, readings)!;
+    expect(c.km).toBe(150);
+    expect(c.value).toBeCloseTo((23 / 150) * 100, 6);
+    expect(kwhPer100Km(charges.slice(0, 1), readings)).toBeNull();
+    expect(kwhPer100Km([], [])).toBeNull();
+    expect(kwhPer100Km(charges.slice(0, 2), [odo("2026-11-01T00:00:00Z", 1000), odo("2026-11-10T00:00:00Z", 1030)])).toBeNull();
+  });
+});
+
+describe("kwhPer100Km: back-to-back charges (D94 review)", () => {
+  it("a charge with < 1 km since the previous one adds no kWh", () => {
+    const at = (iso: string) => new Date(iso);
+    const readings = [
+      { at: at("2026-11-01T00:00:00Z"), odometerKm: 1000 },
+      { at: at("2026-11-05T00:00:00Z"), odometerKm: 1100 },
+    ];
+    const charges = [
+      { startedAt: at("2026-11-01T01:00:00Z"), endedAt: at("2026-11-01T05:00:00Z"), kwh: 10 },
+      { startedAt: at("2026-11-05T01:00:00Z"), endedAt: at("2026-11-05T05:00:00Z"), kwh: 15 },
+      // A top-up right after, no driving: its 3 kWh isn't driving energy.
+      { startedAt: at("2026-11-05T06:00:00Z"), endedAt: at("2026-11-05T07:00:00Z"), kwh: 3 },
+    ];
+    expect(kwhPer100Km(charges, readings)).toEqual({ value: 15, km: 100, kwh: 15 });
+  });
+});
+
+describe("Bil: the car's readings as plots (D97)", () => {
+  const at = (iso: string) => new Date(iso);
+  const row = (battery: number | null, bAt: string | null, km: number | null, kAt: string | null, created: string) => ({
+    batteryPercent: battery,
+    batteryReportedAt: bAt ? at(bAt) : null,
+    odometerKm: km,
+    odometerReportedAt: kAt ? at(kAt) : null,
+    createdAt: at(created),
+  });
+  const rows = [
+    row(41, "2026-11-25T12:30:35Z", 36796.1, "2026-11-25T12:30:35Z", "2026-11-25T12:33:21Z"),
+    // Odometer-only delivery: the battery value and time are carried forward.
+    row(41, "2026-11-25T12:30:35Z", 36830, "2026-11-25T18:00:00Z", "2026-11-25T18:01:00Z"),
+    // Battery-only delivery: the odometer is carried forward.
+    row(92, "2026-11-26T06:55:53Z", 36830, "2026-11-25T18:00:00Z", "2026-11-26T06:58:20Z"),
+    row(null, null, 36900, "2026-11-26T09:00:00Z", "2026-11-26T09:01:00Z"),
+  ];
+
+  it("one point per report time, carried-forward repeats dropped, oldest first", () => {
+    expect(batterySeries(rows)).toEqual([
+      { at: at("2026-11-25T12:30:35Z"), value: 41 },
+      { at: at("2026-11-26T06:55:53Z"), value: 92 },
+    ]);
+    expect(odometerSeries(rows)).toEqual([
+      { at: at("2026-11-25T12:30:35Z"), value: 36796.1 },
+      { at: at("2026-11-25T18:00:00Z"), value: 36830 },
+      { at: at("2026-11-26T09:00:00Z"), value: 36900 },
+    ]);
+    expect(batterySeries([])).toEqual([]);
+  });
+
+  it("plotDays: 7 / 30 / 90, else 30", () => {
+    expect(plotDays("7")).toBe(7);
+    expect(plotDays("90")).toBe(90);
+    expect(plotDays(undefined)).toBe(30);
+    expect(plotDays("14")).toBe(30);
+  });
+
+  it("axisTicks: daily over 7 days, weekly over 30, ~monthly over 90, ending today", () => {
+    const now = at("2026-11-29T12:00:00Z");
+    const back = (d: number) => new Date(now.getTime() - d * 86_400_000);
+    expect(axisTicks(back(7), now, 7)).toHaveLength(8);
+    const month = axisTicks(back(30), now, 30);
+    expect(month).toHaveLength(5);
+    expect(month.at(-1)).toEqual(now);
+    expect(axisTicks(back(90), now, 90)).toHaveLength(4);
   });
 });

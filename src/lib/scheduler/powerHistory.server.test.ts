@@ -83,3 +83,19 @@ describe("getLearnedPowerDetails (D85)", () => {
     expect(details.kw).toBe(4.4);
   });
 });
+
+describe("getLearnedPowerDetails: one-hour minimum (D96)", () => {
+  it("skips plans where the car drew for under 60 min, and short wall-clock fallbacks", async () => {
+    await completedPlan(0, 40, "1.50"); // older than the log, 40 min wall clock: no sample
+    await logRow(1, -10, 5, 0); // the log starts on day 1
+    await completedPlan(1, 90); // drew 45 min at a ramp-up 2.2 kW: no sample
+    await logRow(1, 0, 3, 2.2);
+    await logRow(1, 45, 5, 0);
+    await completedPlan(2, 300); // drew 4 h at 4.4 kW
+    await logRow(2, 0, 3, 4.4);
+    await logRow(2, 240, 5, 0);
+    const details = await getLearnedPowerDetails();
+    expect(details.samples.map((s) => s.kw)).toEqual([4.4]);
+    expect(details.kw).toBe(4.4);
+  });
+});

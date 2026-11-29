@@ -74,6 +74,12 @@ export class ChargerSim {
   meterKwh = 431.6;
   /** D72: this session's meter readings: begin, each whole hour, end. */
   sessionReadings: MeterReading[] = [];
+  /**
+   * D96: like the real 553, report session energy only every this many ms
+   * (0 = live). Tests use it to check the lag-aware completion.
+   */
+  meterStepMs = 0;
+  private meterReport: { sessionId: string | null; kwh: number; at: number } | null = null;
   /** D71: commands accepted but not yet visible in /state. */
   private pendingCommands: { commandId: number; applyAt: number }[] = [];
   private lastAdvancedAt: number;
@@ -293,6 +299,15 @@ export class ChargerSim {
     const watts = this.drawing ? Math.round(this.settings.powerKw * 1000) : 0;
     // Single-phase: the drawing phase carries the current, the others read idle noise.
     const phaseCurrentsAmps = [this.drawing ? Math.round((watts / 230) * 10) / 10 : 0.05, 0.03, 0.03];
+    // D96: a lagging 553 (meterStepMs > 0) holds its value and timestamp between steps.
+    if (
+      !this.meterReport ||
+      this.meterReport.sessionId !== this.sessionId ||
+      now.getTime() - this.meterReport.at >= this.meterStepMs
+    ) {
+      this.meterReport = { sessionId: this.sessionId, kwh: this.sessionEnergyKwh, at: now.getTime() };
+    }
+    const reported = this.meterStepMs > 0 ? this.meterReport : { kwh: this.sessionEnergyKwh, at: now.getTime() };
     return {
       chargerId,
       isOnline: online,
@@ -300,7 +315,8 @@ export class ChargerSim {
       finalStopActive: this.carConnected ? this.finalStopActive : null,
       chargeCurrentSetAmps: null,
       instantPowerWatts: watts,
-      sessionEnergyKwh: this.carConnected ? Math.round(this.sessionEnergyKwh * 1000) / 1000 : null,
+      sessionEnergyKwh: this.carConnected ? Math.round(reported.kwh * 1000) / 1000 : null,
+      sessionEnergyObservedAt: this.carConnected ? new Date(reported.at).toISOString() : null,
       observedAt: now.toISOString(),
       sessionId: this.sessionId,
       chargeDurationSeconds: this.charging ? Math.round(this.chargingSeconds) : null,

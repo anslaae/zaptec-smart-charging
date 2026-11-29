@@ -53,13 +53,23 @@ describe("drawingPowerKw (D85)", () => {
   });
 
   it("uses the row in force at the start, and ignores time outside the plan", () => {
-    const rows = [row(-30, 3, 4.4), row(40, 5, 0)];
-    expect(drawingPowerKw(rows, at(0), at(60))).toBe(4.4);
+    const rows = [row(-30, 3, 4.4), row(70, 5, 0)];
+    expect(drawingPowerKw(rows, at(0), at(90))).toBe(4.4);
   });
 
-  it("null with under 5 min of drawing", () => {
+  it("D96: null with under 60 min of drawing (ramp-up, top-ups, Forvarm)", () => {
     expect(drawingPowerKw([row(0, 3, 4.4), row(4, 5, 0)], at(0), at(60))).toBeNull();
     expect(drawingPowerKw([row(0, 5, 0)], at(0), at(60))).toBeNull();
+    // 59 min drawing at a ramp-up rate: no sample; 60 min: a sample.
+    expect(drawingPowerKw([row(0, 3, 2.1), row(59, 5, 0)], at(0), at(120))).toBeNull();
+    expect(drawingPowerKw([row(0, 3, 4.4), row(60, 5, 0)], at(0), at(120))).toBe(4.4);
+    // Drawing time adds up across a pause: 40 + 30 min counts.
+    expect(drawingPowerKw([row(0, 3, 4.4), row(40, 5, 0), row(50, 3, 4.4), row(80, 5, 0)], at(0), at(120))).toBe(4.4);
+  });
+
+  it("D96: the wall-clock fallback needs at least 60 min", () => {
+    expect(wallClockKw({ remainingKwhAtStart: 2, startedAt: at(0), endedAt: at(45) })).toBeNull();
+    expect(wallClockKw({ remainingKwhAtStart: 4.4, startedAt: at(0), endedAt: at(60) })).toBeCloseTo(4.4, 6);
   });
 
   it("median helper", () => {

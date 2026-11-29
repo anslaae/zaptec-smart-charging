@@ -1,20 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { SMOKE, setupMockServer } from "./support/mock";
 
 // HANDOFF §6f: the app is "Smart lading", the mode is "Smart", and a cold
 // start of the installed app plays the start-up animation. A browser tab isn't
 // the installed app, so these tests ask for it with `?splash`.
 
-async function login(page: Page) {
-  await page.goto("/login");
-  if (page.url().endsWith("/login")) {
-    await page.getByRole("button", { name: "Roger" }).click();
-    await page.waitForURL((url) => !url.pathname.startsWith("/login"));
-  }
-}
-
-test.beforeEach(async ({ page }) => {
-  await login(page);
-});
+setupMockServer();
 
 test("§6f: the app is called Smart lading (title, manifest)", async ({ page, request }) => {
   await page.goto("/");
@@ -35,7 +26,7 @@ test("§6f: no splash in a browser tab, or on a warm start", async ({ page }) =>
   await expect(page.getByTestId("splash")).toBeHidden();
 });
 
-test("§6f: a cold start plays the animation to the end, then fades to Hjem", async ({ page }) => {
+test("§6f: a cold start plays the animation to the end, then fades to Hjem", SMOKE, async ({ page }) => {
   await page.goto("/?splash");
   const splash = page.getByRole("status", { name: "Starter Smart lading" });
   await expect(splash).toBeVisible();

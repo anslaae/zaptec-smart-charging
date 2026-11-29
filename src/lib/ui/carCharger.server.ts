@@ -1,12 +1,12 @@
 import "server-only";
-import { and, desc, eq, gt, isNotNull, like } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, isNotNull, isNull, like, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { activityEvents, chargerStateLog, vehicleTelemetry, webhookEvents } from "@/lib/db/schema";
 import { ActivityType } from "@/lib/activity/log";
 import { getStateOfCharge } from "@/lib/smartcar/client";
 import { newerReading } from "@/lib/smartcar/state";
 import type { StateOfCharge } from "@/lib/smartcar/types";
-import { carConnection, type CarConnection, type PlugEvent } from "./carCharger";
+import { carConnection, type CarConnection, type PlugEvent, type TelemetrySnapshot } from "./carCharger";
 
 // Innstillinger → Bil og lader (HANDOFF §6g): reads from data the server
 // already has -- the activity log, vehicle_telemetry, the Smartcar reading
@@ -68,4 +68,29 @@ export async function loadLastObservedPower(chargerId: string): Promise<{ kw: nu
     .orderBy(desc(chargerStateLog.observedAt))
     .limit(1);
   return row?.kw != null ? { kw: Number(row.kw), at: row.at } : null;
+}
+
+/**
+ * D97: the stored telemetry rows for the Bil page's plots, since `since`
+ * (by when they were stored). Rows from before car attribution belong to
+ * the default car (design 6c). batterySeries / odometerSeries de-duplicate.
+ */
+export async function loadTelemetrySnapshots(carId: string | null, since: Date): Promise<TelemetrySnapshot[]> {
+  return db
+    .select({
+      batteryPercent: vehicleTelemetry.batteryPercent,
+      batteryReportedAt: vehicleTelemetry.batteryReportedAt,
+      odometerKm: vehicleTelemetry.odometerKm,
+      odometerReportedAt: vehicleTelemetry.odometerReportedAt,
+      createdAt: vehicleTelemetry.createdAt,
+    })
+    .from(vehicleTelemetry)
+    .where(
+      and(
+        gte(vehicleTelemetry.createdAt, since),
+        carId ? or(eq(vehicleTelemetry.carId, carId), isNull(vehicleTelemetry.carId)) : undefined,
+      ),
+    )
+    .orderBy(asc(vehicleTelemetry.createdAt))
+    .then((rows) => rows.map((r) => ({ ...r, odometerKm: r.odometerKm != null ? Number(r.odometerKm) : null })));
 }

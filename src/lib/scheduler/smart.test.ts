@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { decideSmart, isHhmm, nextSmartReadyBy, planSmartCharge } from "./smart";
 import { priceAt } from "@/lib/pricing";
 
-// Elvia + Norgespris (HANDOFF §6b)
+// A day/night split tariff (Elvia's 2026 rates, HANDOFF §6b) + Norgespris: the planner's split-tariff case
 const prices = { energyNokPerKwh: 0.5, gridDayNokPerKwh: 0.464, gridNightNokPerKwh: 0.314 };
 const priceFn = (d: Date) => priceAt(d, prices);
 const osloTime = (iso: string) =>

@@ -1,6 +1,7 @@
 import { priceAt, type Prices } from "@/lib/pricing";
 import { plannedPowerKw } from "@/lib/scheduler/engine";
 import { nextSmartReadyBy, planSmartCharge } from "@/lib/scheduler/smart";
+import { aimPercent } from "@/lib/scheduler/socTarget";
 
 // Hjem smartIdle's "Kobler du til nå" (HANDOFF §6g): the window Smart would
 // pick if the car were plugged in now. The same planner, inputs and power
@@ -29,7 +30,8 @@ export function smartPreview(input: {
   const plan = planSmartCharge({
     now: input.now,
     socPercent: input.socPercent,
-    targetPercent: input.targetPercent,
+    // D92: a point under the target, like the tick.
+    targetPercent: aimPercent(input.targetPercent),
     capacityKwh: input.capacityKwh,
     powerKw: plannedPowerKw(input.learnedPowerKw, input.maxPowerKw),
     readyBy,

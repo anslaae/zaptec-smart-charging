@@ -23,6 +23,7 @@ import type {
 } from "./types";
 import { parseCompletedSession } from "./ocmf";
 import { fillChargeDuration } from "@/lib/scheduler/chargingSince.server";
+import { parseZaptecTimestamp } from "@/lib/scheduler/projectedEnergy";
 
 export { isCurrentlyCharging, isPausedAndResumable } from "./state";
 
@@ -232,6 +233,8 @@ export async function getChargerState(
     sessionEnergyKwh: sessionEnergyObs?.valueAsString
       ? Number(sessionEnergyObs.valueAsString)
       : null,
+    // D96: 553 has its own (lagging) timestamp; the completion check needs it.
+    sessionEnergyObservedAt: parseZaptecTimestamp(sessionEnergyObs?.timestamp)?.toISOString() ?? null,
     observedAt:
       operationModeObs?.timestamp ?? powerObs?.timestamp ?? sessionEnergyObs?.timestamp ?? null,
     sessionId: sessionIdObs?.valueAsString ?? null,

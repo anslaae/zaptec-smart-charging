@@ -1,61 +1,12 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { SMOKE, preset, resetAll, setupMockServer } from "./support/mock";
 
 // HANDOFF §6g: Smart on Hjem (smartIdle, the override row) and Innstillinger →
 // Bil og lader with its two detail pages. Mock mode only.
 
-async function login(page: Page) {
-  await page.goto("/login");
-  if (page.url().endsWith("/login")) {
-    await page.getByRole("button", { name: "Roger" }).click();
-    await page.waitForURL((url) => !url.pathname.startsWith("/login"));
-  }
-}
+setupMockServer();
 
-async function newestLogSeq(page: Page): Promise<number> {
-  const first = page.locator("[data-log-seq]").first();
-  return (await first.count()) ? Number(await first.getAttribute("data-log-seq")) : 0;
-}
-
-async function untilNewLogLine(page: Page, text: string, act: () => Promise<void>) {
-  const before = await newestLogSeq(page);
-  await act();
-  await expect
-    .poll(async () => {
-      for (const li of await page.locator("[data-log-seq]").all()) {
-        if (Number(await li.getAttribute("data-log-seq")) <= before) break;
-        if ((await li.textContent())?.includes(text)) return true;
-      }
-      return false;
-    })
-    .toBe(true);
-}
-
-async function preset(page: Page, label: string) {
-  await page.goto("/dev/mock");
-  await untilNewLogLine(page, `Scenario: ${label}`, () => page.getByRole("button", { name: label, exact: true }).click());
-}
-
-async function resetAll(page: Page) {
-  await page.goto("/dev/mock");
-  await page.getByRole("button", { name: "Nullstill alt til startdata", exact: true }).click();
-  await expect(page.getByText("Alt nullstilt til startdata")).toBeVisible();
-}
-
-test.beforeAll(async ({ browser }) => {
-  const page = await browser.newPage();
-  await login(page);
-  await resetAll(page);
-  await page.close();
-});
-
-test.beforeEach(async ({ page }) => {
-  page.on("dialog", (dialog) => {
-    throw new Error(`Unexpected browser dialog: ${dialog.message()}`);
-  });
-  await login(page);
-});
-
-test("6g smartIdle: Smart card with the 'Kobler du til nå' preview, compact battery row, one small Lag egen plan", async ({ page }) => {
+test("6g smartIdle: Smart card with the 'Kobler du til nå' preview, compact battery row, one small Lag egen plan", SMOKE, async ({ page }) => {
   await preset(page, "Smart på – ingen bil");
   await page.goto("/");
   const idle = page.getByTestId("smart-idle");
@@ -119,7 +70,7 @@ test("6g: Smart waiting with the car: tinted card, 'Smart er på', and the Overs
   await expect(page.getByRole("button", { name: "Stopp lading" })).toBeVisible();
 });
 
-test("6g Innstillinger: Bil og lader first, Lært ladeeffekt and the health line gone from System", async ({ page }) => {
+test("6g Innstillinger: Bil og lader first, Lært ladeeffekt and the health line gone from System", SMOKE, async ({ page }) => {
   await preset(page, "Ingen bil tilkoblet");
   await page.goto("/settings");
   const headings = page.getByRole("heading", { level: 2 });
@@ -130,7 +81,7 @@ test("6g Innstillinger: Bil og lader first, Lært ladeeffekt and the health line
   await expect(page.getByText(/Tilkoblet · ingen feil/)).toHaveCount(0);
 });
 
-test("6g Bil page: header, Fra bilen, Ved laderen and the footnote", async ({ page }) => {
+test("6g Bil page: header, Fra bilen, Ved laderen and the footnote", SMOKE, async ({ page }) => {
   await preset(page, "Ingen bil tilkoblet");
   await page.goto("/settings");
   await page.getByRole("link", { name: /Opel Mokka-e/ }).click();
@@ -142,7 +93,8 @@ test("6g Bil page: header, Fra bilen, Ved laderen and the footnote", async ({ pa
   await expect(header.getByText(/målt i dag \d\d:\d\d · ca\. \d+ kWh igjen/)).toBeVisible();
   await expect(header.getByText(/batteri \d+ kWh/)).toBeVisible();
 
-  await expect(page.getByRole("region", { name: "Fra bilen" }).getByText(/^[\d\s]+ km$/)).toBeVisible();
+  // D97: the odometer is a plot of its readings, with the newest value.
+  await expect(page.getByTestId("odometer-card").getByText(/^[\d\s]+ km · målt /)).toBeVisible();
   await expect(page.getByText("ca. 41 km", { exact: true })).toBeVisible();
   await expect(page.getByText("Smartcar", { exact: true })).toBeVisible();
   await expect(page.getByText(/^sist oppdatert /)).toBeVisible();
@@ -157,7 +109,90 @@ test("6g Bil page: header, Fra bilen, Ved laderen and the footnote", async ({ pa
   await expect(page).toHaveURL(/\/settings$/);
 });
 
-test("6g Lader page: Regner med, the fallback chain with the one in use, status and last power", async ({ page }) => {
+test("D94 Bil page: Lading (learned rates, last charges)", async ({ page }) => {
+  await preset(page, "Ingen bil tilkoblet");
+  await page.goto("/settings/car");
+
+  const charging = page.getByRole("region", { name: "Lading" });
+  await expect(charging.getByText("Ladeeffekt")).toBeVisible();
+  // Learned kW depends on what earlier tests left in the state log: a rate with its count, or "–" / "standard".
+  await expect(charging.getByText(/^[\d,]+ kW$|^–$/).first()).toBeVisible();
+  await expect(charging.getByText(/^lært fra (\d+ ladinger|1 lading)$|^standard$/).first()).toBeVisible();
+  await expect(charging.getByText("Energi per prosent")).toBeVisible();
+  await expect(charging.getByText(/^0,\d\d kWh per %$/)).toBeVisible();
+  // The seed's night plans have readings at 19:00 and 07:00 with no driving between.
+  await expect(charging.getByText(/^lært fra \d+ ladinger$/).first()).toBeVisible();
+
+  const recent = page.getByRole("region", { name: "Siste ladinger" });
+  const rows = recent.getByText(/^[\d,]+ kWh$/);
+  await expect(rows).toHaveCount(5);
+  // A night plan shows the car's own % before and after it, and kWh per %.
+  await expect(recent.getByText(/^\d+ % → \d+ % · \d,\d\d kWh per %$/).first()).toBeVisible();
+  await expect(page.getByText(/^Energi per prosent er strøm fra veggen/)).toBeVisible();
+
+  // D97: the derived driving figures moved to Innsikt.
+  await expect(page.getByRole("region", { name: "Kjøring" })).toHaveCount(0);
+  await expect(page.getByTestId("week-bars")).toHaveCount(0);
+});
+
+test("D97 Bil page: battery and odometer readings as plots, 7 / 30 / 90 days", async ({ page }) => {
+  await preset(page, "Ingen bil tilkoblet");
+  await page.goto("/settings/car");
+  const readings = page.getByTestId("car-readings");
+  await expect(readings.getByRole("heading", { name: "Målinger fra bilen" })).toBeVisible();
+  await expect(readings.getByRole("link", { name: "Siste 30 dager" })).toHaveAttribute("aria-current", "true");
+
+  const battery = page.getByTestId("battery-card");
+  await expect(battery.getByText(/^62\u202F% · målt i dag \d\d:\d\d$/)).toBeVisible();
+  const plot = page.getByTestId("battery-plot");
+  const count = Number(await plot.getAttribute("data-count"));
+  expect(count).toBeGreaterThan(10); // the seed reports twice a day
+  await expect(plot.locator("[data-dot]")).toHaveCount(count);
+  await expect(plot.getByRole("img", { name: `Batterinivå siste 30 dager: ${count} målinger` })).toBeVisible();
+  await expect(plot.locator("figcaption")).toHaveText(/^\d+ målinger siste 30 dager, mellom \d+\u202F% og \d+\u202F%\. Siste 62\u202F%, målt i dag \d\d:\d\d\.$/);
+  await expect(plot.getByText("i dag", { exact: true })).toBeVisible(); // x-axis
+  await expect(plot.getByText("100\u202F%")).toBeVisible(); // y-axis
+  await expect(plot.locator("[data-shade]").first()).toBeAttached(); // charging stretches
+  await expect(battery.getByText("Skravert: lading")).toBeVisible();
+
+  const odometer = page.getByTestId("odometer-card");
+  await expect(odometer.getByText(/^[\d\s]+ km · målt i dag \d\d:\d\d$/)).toBeVisible();
+  await expect(page.getByTestId("odometer-plot").locator("[data-dot]").first()).toBeAttached();
+  await expect(page.getByTestId("odometer-plot").locator("figcaption")).toHaveText(/^\d+ målinger siste 30 dager, fra [\d\s]+ km til [\d\s]+ km\.$/);
+
+  // 7 days: fewer points, weekday labels.
+  await readings.getByRole("link", { name: "Siste 7 dager" }).click();
+  await expect(page).toHaveURL(/\/settings\/car\?days=7$/);
+  await expect(readings.getByRole("link", { name: "Siste 7 dager" })).toHaveAttribute("aria-current", "true");
+  const week = Number(await page.getByTestId("battery-plot").getAttribute("data-count"));
+  expect(week).toBeLessThan(count);
+  await page.getByRole("link", { name: "Siste 90 dager" }).click();
+  await expect(page).toHaveURL(/days=90$/);
+  expect(Number(await page.getByTestId("battery-plot").getAttribute("data-count"))).toBeGreaterThanOrEqual(count);
+});
+
+test("D94 Bil page without any history: standard rates and calm empty states", async ({ page }) => {
+  await preset(page, "Ny installasjon – ingen historikk");
+  try {
+    await page.goto("/settings/car");
+    const charging = page.getByRole("region", { name: "Lading" });
+    await expect(charging.getByText("standard", { exact: true })).toBeVisible();
+    await expect(charging.getByText("0,46 kWh per %")).toBeVisible();
+    await expect(charging.getByText("standard (batteriet ÷ 100)")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Siste ladinger" }).getByText("Ingen ladinger ennå")).toBeVisible();
+
+    // D97: no readings -> no plots, one calm line each.
+    await expect(page.getByTestId("battery-card").getByText("Ingen målinger siste 30 dager")).toBeVisible();
+    await expect(page.getByTestId("odometer-card").getByText("Ingen målinger siste 30 dager")).toBeVisible();
+    await expect(page.getByTestId("battery-plot")).toHaveCount(0);
+    await expect(page.getByTestId("odometer-plot")).toHaveCount(0);
+    await expect(page.getByText("NaN")).toHaveCount(0);
+  } finally {
+    await resetAll(page);
+  }
+});
+
+test("6g Lader page: Regner med, the fallback chain with the one in use, status and last power", SMOKE, async ({ page }) => {
   await preset(page, "Ingen bil tilkoblet");
   await page.goto("/settings");
   await page.getByRole("link", { name: /regner med/ }).click();

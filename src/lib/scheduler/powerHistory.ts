@@ -48,8 +48,12 @@ export function computeLearnedPowerKw(samples: RealizedChargeSample[]): number |
 // plan's energy bookkeeping across re-plugs. The median is the rate the car
 // holds for most of a charge, which is what the planner needs.
 
-/** Less drawing time than this in a plan isn't a usable sample. */
-export const MIN_DRAWING_MS = 5 * 60_000;
+/**
+ * Less drawing time than this in a plan isn't a usable sample (D96: 60 min,
+ * was 5): short charges are mostly ramp-up, top-ups and Forvarm, not the
+ * rate the car holds through a real charge.
+ */
+export const MIN_DRAWING_MS = 60 * 60_000;
 
 export function median(values: number[]): number | null {
   if (values.length === 0) return null;
@@ -85,8 +89,9 @@ export function drawingPowerKw(rows: StateLogPoint[], startedAt: Date, endedAt: 
   return segments[segments.length - 1].kw;
 }
 
-/** The pre-D85 sample for one plan (whole wall-clock duration), for plans older than the state log. */
+/** The pre-D85 sample for one plan (whole wall-clock duration), for plans older than the state log; ≥ 60 min only (D96). */
 export function wallClockKw(sample: RealizedChargeSample): number | null {
-  const hours = (sample.endedAt.getTime() - sample.startedAt.getTime()) / 3_600_000;
-  return hours > 0 && sample.remainingKwhAtStart > 0 ? sample.remainingKwhAtStart / hours : null;
+  const ms = sample.endedAt.getTime() - sample.startedAt.getTime();
+  if (ms < MIN_DRAWING_MS) return null;
+  return sample.remainingKwhAtStart > 0 ? sample.remainingKwhAtStart / (ms / 3_600_000) : null;
 }

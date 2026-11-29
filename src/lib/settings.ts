@@ -44,12 +44,13 @@ export const DEFAULT_SETTINGS: HouseholdSettings = {
   smartReadyByWeekday: "07:30",
   smartReadyByWeekend: "10:00",
   energyPriceModel: "norgespris",
-  // Norgespris 1 Oct 2025 – 31 Dec 2026: 40 øre/kWh ex VAT = 50 øre with 25 % VAT (regjeringen.no).
-  energyPriceNokPerKwh: 0.5,
-  // Elvia energiledd from 1 Jul 2026, incl. fees and VAT (HANDOFF §6b): 46,40 øre
-  // weekdays 06-22, 31,40 øre at night, weekends and public holidays.
-  gridDayNokPerKwh: 0.464,
-  gridNightNokPerKwh: 0.314,
+  // The household's own figures (D93): energy 55,2 øre/kWh incl. VAT, as saved in
+  // production; Norgespris alone is 40 øre ex VAT = 50 øre incl. VAT (regjeringen.no).
+  energyPriceNokPerKwh: 0.552,
+  // Nettleie energiledd from the grid company Everket AS (Notodden), incl. fees
+  // and VAT: 34,2 øre/kWh, the same day, night and weekend -- so no split.
+  gridDayNokPerKwh: 0.342,
+  gridNightNokPerKwh: 0.342,
 };
 
 export function pricesOf(settings: HouseholdSettings): Prices {

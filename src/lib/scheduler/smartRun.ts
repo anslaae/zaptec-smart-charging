@@ -14,8 +14,19 @@ import { smartPlanned } from "@/lib/push/notifications";
 import { formatTime } from "@/lib/datetime";
 import { defaultCarId } from "@/lib/cars";
 import { planDeliveredNow, plannedPowerKw, type SchedulerDecision } from "./engine";
-import { latestBatteryReading } from "./socTarget.server";
-import { decideSmart, keepCurrentBlock, nextSmartReadyBy, planSmartCharge, type SmartBlock, type SmartPlan } from "./smart";
+import { deliveredAtReadingFromLog, latestBatteryReading } from "./socTarget.server";
+import { aimPercent } from "./socTarget";
+import {
+  decideSmart,
+  keepCurrentBlock,
+  nextSmartReadyBy,
+  planSmartCharge,
+  replanBlocksPercent,
+  replanDecision,
+  REPLAN_MIN_INTERVAL_MS,
+  type SmartBlock,
+  type SmartPlan,
+} from "./smart";
 
 // Smart lading in the tick (HANDOFF §6b "Execution"). One charge_schedules
 // row with source = 'smart' per plug-in session, holding the planned blocks;
@@ -41,14 +52,6 @@ export interface SmartBlocks {
 
 export const isSmart = (s: Pick<Schedule, "source">) => s.source === "smart";
 
-/** Re-plan when the car's reported % is this far from what we expected… */
-const REPLAN_SOC_POINTS = 5;
-/** …or the real charge rate is off by this much after REPLAN_AFTER_CHARGING_MS. */
-const REPLAN_KW_SHARE = 0.2;
-const REPLAN_AFTER_CHARGING_MS = 10 * 60_000;
-/** At most one re-plan per this interval. */
-const REPLAN_MIN_INTERVAL_MS = 10 * 60_000;
-
 function planFor(input: {
   now: Date;
   socPercent: number;
@@ -61,7 +64,8 @@ function planFor(input: {
   return planSmartCharge({
     now: input.now,
     socPercent: input.socPercent,
-    targetPercent: input.settings.smartTargetPercent,
+    // D92: aim a point under the target (not at 100 %), so the car stops just under rather than over.
+    targetPercent: aimPercent(input.settings.smartTargetPercent),
     capacityKwh: input.capacityKwh,
     powerKw: input.powerKw,
     readyBy: input.readyBy,
@@ -114,7 +118,9 @@ export async function automaticTargetKwh(
 ): Promise<number | null> {
   const soc = await resolveSocPercent(state, capacityKwh, now);
   if (!soc) return null;
-  return Math.max(0, Math.round(((settings.smartTargetPercent - soc.percent) / 100) * capacityKwh * 100) / 100);
+  // D92: a point under the target, as Smart.
+  const aim = aimPercent(settings.smartTargetPercent);
+  return Math.max(0, Math.round(((aim - soc.percent) / 100) * capacityKwh * 100) / 100);
 }
 
 // capacityKwh in this file is the tick's planning capacity: 100 x the learned
@@ -247,7 +253,7 @@ export async function manageSmartRows(input: {
   return { created, cancelledIds };
 }
 
-/** Re-plan a smart row when reality drifts from the plan (HANDOFF §6b). */
+/** Re-plan a smart row when reality drifts from the plan (HANDOFF §6b, D91). */
 async function maybeReplan(
   row: Schedule,
   state: ChargerState,
@@ -256,8 +262,10 @@ async function maybeReplan(
   const { now, capacityKwh, settings } = input;
   const plan = row.blocks as SmartBlocks | null;
   if (!plan || row.startPercent == null) return;
-  if (now.getTime() - Date.parse(plan.plannedAt) < REPLAN_MIN_INTERVAL_MS) return;
+  const plannedAt = new Date(plan.plannedAt);
+  if (now.getTime() - plannedAt.getTime() < REPLAN_MIN_INTERVAL_MS) return;
 
+  // Measured energy only: the reconciled session counter, never an estimate.
   const delivered = planDeliveredNow(
     {
       zaptecSessionId: row.zaptecSessionId,
@@ -270,34 +278,63 @@ async function maybeReplan(
   // one corrected reading triggers one re-plan, not one per reading.
   const socAtPlan = plan.socAtPlan ?? row.startPercent;
   const deliveredAtPlan = plan.deliveredAtPlan ?? 0;
-  const expectedPercent = socAtPlan + ((delivered - deliveredAtPlan) / capacityKwh) * 100;
-  let socPercent = expectedPercent;
-  let powerKw = plan.powerKw;
-  let reason: string | null = null;
 
-  // D86: the newer of the API and the webhook rows, as everywhere else.
-  const reading = await latestBatteryReading();
-  if (reading && reading.oemUpdatedAt.getTime() > Date.parse(plan.plannedAt)) {
-    if (Math.abs(reading.percent - expectedPercent) > REPLAN_SOC_POINTS) {
-      socPercent = reading.percent;
-      reason = "soc";
+  // D86: the newer of the API and the webhook rows, as everywhere else --
+  // and only this row's car's (M1).
+  let reading = await latestBatteryReading();
+  if (reading && reading.carId != null && reading.carId !== (row.carId ?? (await defaultCarId()))) reading = null;
+  // D91: the plan kWh at the reading's own time. Before this row started
+  // charging nothing was in yet (delivered is ~0 until then); a reading from
+  // before the start was taken at 0 kWh; after it, delivered now minus what
+  // the state log measured since the reading (null without a log row).
+  let deliveredAtReading: number | null = null;
+  if (reading && reading.oemUpdatedAt.getTime() > plannedAt.getTime()) {
+    if (!row.startedAt) deliveredAtReading = delivered;
+    else if (reading.oemUpdatedAt.getTime() <= row.startedAt.getTime()) deliveredAtReading = 0;
+    else {
+      deliveredAtReading = await deliveredAtReadingFromLog(
+        row.chargerId,
+        reading,
+        delivered,
+        Math.min(deliveredAtPlan, delivered),
+        now,
+      );
     }
   }
-  const observedKw = state.instantPowerWatts && state.instantPowerWatts > 0 ? state.instantPowerWatts / 1000 : null;
-  const chargingLongEnough = (state.chargeDurationSeconds ?? 0) * 1000 >= REPLAN_AFTER_CHARGING_MS;
-  if (observedKw && chargingLongEnough && Math.abs(observedKw - plan.powerKw) / plan.powerKw > REPLAN_KW_SHARE) {
-    powerKw = observedKw;
-    reason ??= "kw";
-  }
-  if (!reason) return;
 
-  const next = planFor({ now, socPercent, settings, capacityKwh, powerKw, readyBy: row.readyBy });
+  const decision = replanDecision({
+    now,
+    plannedAt,
+    socAtPlan,
+    deliveredAtPlan,
+    delivered,
+    kwhPerPercent: capacityKwh / 100,
+    reading,
+    deliveredAtReading,
+    observedKw: state.instantPowerWatts && state.instantPowerWatts > 0 ? state.instantPowerWatts / 1000 : null,
+    chargingSeconds: state.chargeDurationSeconds,
+    planPowerKw: plan.powerKw,
+  });
+  if (!decision) return;
+  const { reason, socPercent, powerKw } = decision;
+
+  // A kW re-plan keeps the target, so its blocks are sized for what's left of
+  // it (target − delivered), not for a fresh % -> kWh with today's kWh per %.
+  const blocksFrom = replanBlocksPercent({
+    decision,
+    aimPercent: aimPercent(settings.smartTargetPercent),
+    targetKwh: Number(row.targetEnergyKwh),
+    delivered,
+    kwhPerPercent: capacityKwh / 100,
+  });
+  const next = planFor({ now, socPercent: blocksFrom, settings, capacityKwh, powerKw, readyBy: row.readyBy });
   await db
     .update(chargeSchedules)
     .set({
       // H2: never switches the block in progress off; a kW re-plan never switches one on within 30 min.
       blocks: { ...stored(next, now), blocks: keepCurrentBlock(plan.blocks, next.blocks, now, reason === "kw", isCurrentlyCharging(state)), socAtPlan: socPercent, deliveredAtPlan: delivered },
-      targetEnergyKwh: (delivered + next.neededKwh).toFixed(2),
+      // D91: only a car reading moves the target; a kW re-plan keeps it.
+      ...(decision.retarget && { targetEnergyKwh: (delivered + next.neededKwh).toFixed(2) }),
       updatedAt: now,
     })
     .where(eq(chargeSchedules.id, row.id));

@@ -1,7 +1,16 @@
 import "server-only";
 import { and, desc, gt, inArray, isNotNull, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { chargeSchedules, manualChargeSessions, activityEvents, vehicleTelemetry } from "@/lib/db/schema";
+import {
+  chargeSchedules,
+  manualChargeSessions,
+  activityEvents,
+  vehicleTelemetry,
+  zaptecSessions,
+  chargerStateLog,
+} from "@/lib/db/schema";
+import { resetKwhPerPercentCache } from "@/lib/scheduler/socTarget.server";
+import { resetLearnedPowerCache } from "@/lib/scheduler/powerHistory.server";
 import { saveSettings, type HouseholdSettings } from "@/lib/settings";
 import { ZaptecCommand } from "@/lib/zaptec/constants";
 import { HOUSEHOLD_TIME_ZONE, formatTime, tomorrowAtLocalValue, zonedDateTimeToUtc } from "@/lib/datetime";
@@ -28,6 +37,7 @@ export const PRESETS = {
   smartCharging: "Smart lading – lader",
   smartIdle: "Smart på – ingen bil",
   smartIdleNoReading: "Smart på – ingen bil, ingen batteridata",
+  noHistory: "Ny installasjon – ingen historikk",
   guestWaiting: "Lånt ut – venter på gjest",
   guestCharging: "Lånt ut – gjest lader",
   noControl: "Laderen krever innlogging",
@@ -52,7 +62,7 @@ async function setAutomatic(allow: boolean): Promise<void> {
 }
 
 async function setPluginMode(mode: "wait" | "now" | "smart", extra: Partial<HouseholdSettings> = {}): Promise<void> {
-  // Through saveSettings, like the app, so unset values keep their defaults (Elvia rates).
+  // Through saveSettings, like the app, so unset values keep their defaults (Everket rates, D93).
   await saveSettings({ onPluginMode: mode, onPluginModeUntil: null, ...extra }, null);
 }
 
@@ -124,6 +134,19 @@ export async function applyPreset(key: PresetKey): Promise<void> {
   };
 
   switch (key) {
+    case "noHistory": {
+      // D94: a fresh install -- no charges, no car readings, no state log -- for
+      // the empty states (Innstillinger → Bil). Nullstill alt brings the data back.
+      sim.settings.smartcarDown = true;
+      await db.delete(chargeSchedules);
+      await db.delete(manualChargeSessions);
+      await db.delete(zaptecSessions);
+      await db.delete(chargerStateLog);
+      await db.delete(vehicleTelemetry);
+      resetKwhPerPercentCache();
+      resetLearnedPowerCache();
+      break;
+    }
     case "smartIdleNoReading": {
       // HANDOFF §6g without any battery reading: the preview row is hidden.
       // Clears the battery from the stored readings (Nullstill alt brings them back).
@@ -141,6 +164,12 @@ export async function applyPreset(key: PresetKey): Promise<void> {
       // A reading just before the unplug is the baseline for both figures.
       sim.setBattery(62, now);
       const unplugged = new Date(now.getTime() - 26 * 60 * MINUTE);
+      // Idempotent: drop the readings an earlier pick of this scenario (or a
+      // webhook since) added after the seed's history. Without this a second
+      // pick stacked another 41 km on the same timestamps with no battery drop,
+      // which raised this month's km/kWh in Innsikt run after run (the year
+      // view's Lavest/Høyest disappeared once it matched last month's).
+      await db.delete(vehicleTelemetry).where(gt(vehicleTelemetry.createdAt, new Date(unplugged.getTime() - 2 * MINUTE)));
       const [lastOdo] = await db
         .select({ km: vehicleTelemetry.odometerKm })
         .from(vehicleTelemetry)

@@ -214,3 +214,99 @@ export function keepCurrentBlock(
     .map((b) => (Date.parse(b.start) < notBefore ? { start: new Date(notBefore).toISOString(), end: b.end } : b));
   return current ? [current, ...future] : future;
 }
+
+// --- Re-planning a smart row (HANDOFF §6b, D91) ------------------------------
+
+/** Re-plan when the car's reported % is this far from what we expected… */
+export const REPLAN_SOC_POINTS = 5;
+/** …or the real charge rate is off by this much after REPLAN_AFTER_CHARGING_MS. */
+export const REPLAN_KW_SHARE = 0.2;
+export const REPLAN_AFTER_CHARGING_MS = 10 * 60_000;
+/** At most one re-plan per this interval. */
+export const REPLAN_MIN_INTERVAL_MS = 10 * 60_000;
+
+export interface ReplanInput {
+  now: Date;
+  /** When the plan in force was made. */
+  plannedAt: Date;
+  /** Battery % and plan kWh the plan in force started from. */
+  socAtPlan: number;
+  deliveredAtPlan: number;
+  /** Plan kWh delivered now (measured: the reconciled session counter). */
+  delivered: number;
+  kwhPerPercent: number;
+  /** The car's latest reading (already filtered to this row's car), or null. */
+  reading: { percent: number; oemUpdatedAt: Date } | null;
+  /**
+   * Plan kWh delivered when that reading was taken, from measured energy
+   * only (0 for a reading from before the row started charging; the state
+   * log's integral otherwise). Null = unknown: the reading is then ignored.
+   */
+  deliveredAtReading: number | null;
+  observedKw: number | null;
+  chargingSeconds: number | null;
+  planPowerKw: number;
+}
+
+export interface ReplanDecision {
+  reason: "soc" | "kw";
+  /** Battery % now, to plan from. */
+  socPercent: number;
+  powerKw: number;
+  /** False = keep the row's target kWh (only the blocks change). */
+  retarget: boolean;
+}
+
+/**
+ * Whether and how to re-plan a smart row (D91). A reading is compared with
+ * what the plan expected *at the reading's time* (its own delivered kWh),
+ * never with what it expects now: the 25 Nov plug-in reading (41 %, taken
+ * before any charging) was compared with 44 % + the energy charged since,
+ * so once 1.1 kWh was in it "found" the car 5.4 points low and added that
+ * energy a second time (19.04 kWh for an 80 % plan that needed ~16.6).
+ * The battery now = the reading + measured energy since it. Only a reading
+ * moves the target; a kW re-plan changes the blocks and keeps the target.
+ */
+export function replanDecision(input: ReplanInput): ReplanDecision | null {
+  const { now, kwhPerPercent: kpp } = input;
+  if (kpp <= 0) return null;
+  if (now.getTime() - input.plannedAt.getTime() < REPLAN_MIN_INTERVAL_MS) return null;
+  const expectedNow = input.socAtPlan + (input.delivered - input.deliveredAtPlan) / kpp;
+  let socPercent = expectedNow;
+  let powerKw = input.planPowerKw;
+  let reason: ReplanDecision["reason"] | null = null;
+
+  const { reading, deliveredAtReading } = input;
+  if (reading && deliveredAtReading != null && reading.oemUpdatedAt.getTime() > input.plannedAt.getTime()) {
+    const atReading = Math.min(input.delivered, Math.max(0, deliveredAtReading));
+    const expectedAtReading = input.socAtPlan + (atReading - input.deliveredAtPlan) / kpp;
+    if (Math.abs(reading.percent - expectedAtReading) > REPLAN_SOC_POINTS) {
+      socPercent = reading.percent + (input.delivered - atReading) / kpp;
+      reason = "soc";
+    }
+  }
+  const { observedKw } = input;
+  const longEnough = (input.chargingSeconds ?? 0) * 1000 >= REPLAN_AFTER_CHARGING_MS;
+  if (observedKw && longEnough && input.planPowerKw > 0 && Math.abs(observedKw - input.planPowerKw) / input.planPowerKw > REPLAN_KW_SHARE) {
+    powerKw = observedKw;
+    reason ??= "kw";
+  }
+  if (!reason) return null;
+  return { reason, socPercent: Math.min(100, Math.max(0, socPercent)), powerKw, retarget: reason === "soc" };
+}
+
+/**
+ * The battery % to size a re-plan's blocks from. A reading re-plan plans
+ * from the battery now; a kW re-plan keeps the row's target, so its blocks
+ * cover what's left of it (target − delivered), whatever the kWh per % is now.
+ */
+export function replanBlocksPercent(input: {
+  decision: Pick<ReplanDecision, "retarget" | "socPercent">;
+  aimPercent: number;
+  targetKwh: number;
+  delivered: number;
+  kwhPerPercent: number;
+}): number {
+  if (input.decision.retarget || input.kwhPerPercent <= 0) return input.decision.socPercent;
+  return input.aimPercent - Math.max(0, input.targetKwh - input.delivered) / input.kwhPerPercent;
+}

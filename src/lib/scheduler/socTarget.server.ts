@@ -1,20 +1,26 @@
 import "server-only";
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { chargeSchedules, chargerStateLog, manualChargeSessions, vehicleTelemetry } from "@/lib/db/schema";
+import { chargeSchedules, chargerStateLog, manualChargeSessions, vehicleTelemetry, zaptecSessions } from "@/lib/db/schema";
 import { getStateOfCharge, stateOfChargeCarId } from "@/lib/smartcar/client";
 import { defaultCarId } from "@/lib/cars";
 import type { ChargerState } from "@/lib/zaptec/types";
 import { planDeliveredKwh } from "@/lib/records";
 import {
-  BRACKET_MS,
-  bracketReadings,
+  BEFORE_MAX_MS,
+  KWH_PER_PERCENT_MIN_SAMPLES,
+  MIN_DELTA_PERCENT,
   deliveredAtReading,
   drawnKwhBetween,
+  kwhPerPercentSamples,
+  aimPercent,
   learnKwhPerPercent,
   readingDecision,
+  readingPointsFromTelemetry,
   type BatteryReading,
-  type KwhPerPercentSample,
+  type CarReadingPoint,
+  type LearnCharge,
+  type LearnedSample,
   type ReadingAction,
   type SocAdjust,
 } from "./socTarget";
@@ -53,7 +59,7 @@ export async function latestBatteryReading(): Promise<CarReading | null> {
   return { ...fromRow, carId: row!.carId ?? (await defaultCarId()) };
 }
 
-type KwhPerPercentDetails = { kwhPerPercent: number; learned: boolean; samples: (KwhPerPercentSample & { endedAt: Date })[] };
+type KwhPerPercentDetails = { kwhPerPercent: number; learned: boolean; samples: LearnedSample[] };
 
 // M2: completed plans change rarely; one lookup per ~10 min per capacity is plenty (tick and Hjem).
 const CACHE_MS = 10 * 60_000;
@@ -63,7 +69,7 @@ export function resetKwhPerPercentCache(): void {
   kppCache.clear();
 }
 
-/** The learned kWh per % with the samples behind it (newest first), for Innstillinger if wanted. */
+/** The learned kWh per % with the samples behind it (newest first), for Innstillinger → Bil. */
 export async function getKwhPerPercentDetails(capacityKwh: number): Promise<KwhPerPercentDetails> {
   const hit = kppCache.get(capacityKwh);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
@@ -72,41 +78,105 @@ export async function getKwhPerPercentDetails(capacityKwh: number): Promise<KwhP
   return value;
 }
 
-const CANDIDATE_LIMIT = 30;
+/** How far back the learner looks for charges (D92). */
+const LEARN_LOOKBACK_MS = 120 * 86_400_000;
+const CANDIDATE_LIMIT = 40;
 
-async function loadKwhPerPercentDetails(capacityKwh: number): Promise<KwhPerPercentDetails> {
-  const nominal = capacityKwh / 100;
-  try {
-    const plans = await db
+/**
+ * Every charge since `since` that the learner may use or must avoid
+ * overlapping, and the default car's readings with their odometer (D92).
+ * Wall kWh is measured: Zaptec's own session total when the session belongs
+ * to that one charge, else the plan's / session row's recorded energy.
+ */
+export async function loadLearningData(since: Date): Promise<{ charges: LearnCharge[]; readings: CarReadingPoint[] }> {
+  const carId = await defaultCarId();
+  const [plans, sessions, zaptec, rows] = await Promise.all([
+    db
       .select()
       .from(chargeSchedules)
-      .where(and(eq(chargeSchedules.status, "completed"), isNotNull(chargeSchedules.startedAt), isNotNull(chargeSchedules.endedAt)))
+      .where(
+        and(
+          inArray(chargeSchedules.status, ["completed", "cancelled"]),
+          isNotNull(chargeSchedules.startedAt),
+          isNotNull(chargeSchedules.endedAt),
+          gte(chargeSchedules.endedAt, since),
+        ),
+      )
       .orderBy(desc(chargeSchedules.endedAt))
-      .limit(CANDIDATE_LIMIT);
-    if (plans.length === 0) return { kwhPerPercent: nominal, learned: false, samples: [] };
-    const from = new Date(Math.min(...plans.map((p) => p.startedAt!.getTime())) - BRACKET_MS);
-    const to = new Date(Math.max(...plans.map((p) => p.endedAt!.getTime())) + BRACKET_MS);
-    const rows = await db
-      .select({ percent: vehicleTelemetry.batteryPercent, at: vehicleTelemetry.batteryReportedAt })
+      .limit(CANDIDATE_LIMIT),
+    db
+      .select()
+      .from(manualChargeSessions)
+      .where(and(isNotNull(manualChargeSessions.endedAt), gte(manualChargeSessions.endedAt, since)))
+      .orderBy(desc(manualChargeSessions.endedAt))
+      .limit(CANDIDATE_LIMIT),
+    db
+      .select({ id: zaptecSessions.id, energyKwh: zaptecSessions.energyKwh })
+      .from(zaptecSessions)
+      .where(gte(zaptecSessions.endedAt, since)),
+    db
+      .select({
+        percent: vehicleTelemetry.batteryPercent,
+        batteryReportedAt: vehicleTelemetry.batteryReportedAt,
+        odometerKm: vehicleTelemetry.odometerKm,
+        odometerReportedAt: vehicleTelemetry.odometerReportedAt,
+        createdAt: vehicleTelemetry.createdAt,
+        carId: vehicleTelemetry.carId,
+      })
       .from(vehicleTelemetry)
       .where(
         and(
           isNotNull(vehicleTelemetry.batteryPercent),
-          gte(vehicleTelemetry.batteryReportedAt, from),
-          lte(vehicleTelemetry.batteryReportedAt, to),
+          isNotNull(vehicleTelemetry.batteryReportedAt),
+          gte(vehicleTelemetry.batteryReportedAt, new Date(since.getTime() - BEFORE_MAX_MS)),
         ),
       )
-      .orderBy(asc(vehicleTelemetry.batteryReportedAt));
-    const readings: BatteryReading[] = rows.map((r) => ({ percent: r.percent!, oemUpdatedAt: r.at! }));
-    const samples: (KwhPerPercentSample & { endedAt: Date })[] = [];
-    for (const plan of plans) {
-      const pair = bracketReadings(readings, plan.startedAt!, plan.endedAt!);
-      const kwh = planDeliveredKwh(plan);
-      if (!pair || kwh == null) continue;
-      samples.push({ kwh, deltaPercent: pair.after.percent - pair.before.percent, endedAt: plan.endedAt! });
-    }
-    const kwhPerPercent = learnKwhPerPercent(samples, capacityKwh);
-    return { kwhPerPercent, learned: kwhPerPercent !== nominal, samples };
+      .orderBy(asc(vehicleTelemetry.batteryReportedAt)),
+  ]);
+  // A Zaptec session that only one charge row points at holds exactly that charge's energy.
+  const sessionUse = new Map<string, number>();
+  for (const id of [...plans.map((p) => p.zaptecSessionId), ...sessions.map((s) => s.zaptecSessionId)]) {
+    if (id) sessionUse.set(id, (sessionUse.get(id) ?? 0) + 1);
+  }
+  const zaptecKwh = new Map(zaptec.map((z) => [z.id, Number(z.energyKwh)]));
+  const exact = (sessionId: string | null) =>
+    sessionId && sessionUse.get(sessionId) === 1 && zaptecKwh.has(sessionId) ? zaptecKwh.get(sessionId)! : null;
+
+  const charges: LearnCharge[] = [
+    ...plans.map((p) => ({
+      id: p.id,
+      startedAt: p.startedAt!,
+      endedAt: p.endedAt,
+      kwh: exact(p.zaptecSessionId) ?? planDeliveredKwh(p),
+      counts: (p.carId ?? carId) === carId,
+    })),
+    ...sessions.map((s) => ({
+      id: s.id,
+      startedAt: s.startedAt,
+      endedAt: s.endedAt,
+      kwh: exact(s.zaptecSessionId) ?? (s.energyKwh != null ? Number(s.energyKwh) : null),
+      // Forvarm's energy partly heats the cabin, and a guest's goes into another car.
+      counts: (s.kind === "manual" || s.kind === "automatic") && (s.carId ?? carId) === carId,
+    })),
+  ];
+  // Rows are full snapshots: drop carried-forward battery repeats and odometers from another delivery.
+  const readings: CarReadingPoint[] = readingPointsFromTelemetry(
+    rows
+      .filter((r) => r.carId == null || r.carId === carId)
+      .map((r) => ({ ...r, odometerKm: r.odometerKm != null ? Number(r.odometerKm) : null })),
+  );
+  return { charges, readings };
+}
+
+async function loadKwhPerPercentDetails(capacityKwh: number): Promise<KwhPerPercentDetails> {
+  const nominal = capacityKwh / 100;
+  try {
+    const now = new Date();
+    const { charges, readings } = await loadLearningData(new Date(now.getTime() - LEARN_LOOKBACK_MS));
+    const samples = kwhPerPercentSamples(charges, readings);
+    const kwhPerPercent = learnKwhPerPercent(samples, capacityKwh, now);
+    const usable = samples.filter((s) => s.kwh > 0 && s.deltaPercent >= MIN_DELTA_PERCENT).length;
+    return { kwhPerPercent, learned: usable >= KWH_PER_PERCENT_MIN_SAMPLES, samples };
   } catch (error) {
     console.warn("[scheduler] kWh per % lookup failed:", error instanceof Error ? error.message : error);
     return { kwhPerPercent: nominal, learned: false, samples: [] };
@@ -114,8 +184,8 @@ async function loadKwhPerPercentDetails(capacityKwh: number): Promise<KwhPerPerc
 }
 
 /**
- * kWh from the wall per battery % (D86): learned from completed plans with
- * a reading on each side, else capacity/100. Use it wherever a % becomes kWh.
+ * kWh from the wall per battery % (D86, D92): learned from charges with a
+ * clean reading on each side, else capacity/100. Use it wherever a % becomes kWh.
  */
 export async function getKwhPerPercent(capacityKwh: number): Promise<number> {
   return (await getKwhPerPercentDetails(capacityKwh)).kwhPerPercent;
@@ -131,7 +201,7 @@ export async function getPlanningCapacityKwh(capacityKwh: number): Promise<numbe
  * (H1): delivered now minus what the charger logged drawing since then. Null
  * without a log row in force at the reading -- drift is skipped then.
  */
-async function deliveredAtReadingFromLog(
+export async function deliveredAtReadingFromLog(
   chargerId: string,
   reading: BatteryReading,
   deliveredKwh: number,
@@ -225,8 +295,12 @@ export async function checkSessionReading(input: {
   const action = readingDecision({
     reading,
     chargingStartedAt: row.startedAt,
+    // D92 review: its target kWh aims a point under (automaticTargetKwh), so the
+    // baseline and a new target use that aim; a reading still completes at the target.
     targetPercent: input.targetPercent,
-    startPercent: targetKwh != null && kwhPerPercent > 0 ? Math.round(input.targetPercent - targetKwh / kwhPerPercent) : null,
+    aimPercent: aimPercent(input.targetPercent),
+    startPercent:
+      targetKwh != null && kwhPerPercent > 0 ? Math.round(aimPercent(input.targetPercent) - targetKwh / kwhPerPercent) : null,
     deliveredKwh: input.deliveredKwh,
     deliveredAtReadingKwh: reading
       ? await deliveredAtReadingFromLog(row.chargerId, reading, input.deliveredKwh, lastAdjust?.delivered ?? 0, now)

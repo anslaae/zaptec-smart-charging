@@ -1,6 +1,6 @@
-// Norwegian public holidays (helligdager + 1. og 17. mai). Elvia charges the
-// night rate all day on these, and Smart lading uses the weekend ready-by
-// time (HANDOFF §6b). Pure: Easter by the anonymous Gregorian algorithm,
+// Norwegian public holidays (helligdager + 1. og 17. mai). Smart lading uses
+// the weekend ready-by time on these (HANDOFF §6b), and a split grid tariff
+// gets its night rate all day (not this household's: Everket is flat, D93). Pure: Easter by the anonymous Gregorian algorithm,
 // the movable feasts from it.
 
 function easterSunday(year: number): { month: number; day: number } {

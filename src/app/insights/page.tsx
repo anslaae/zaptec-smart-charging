@@ -10,7 +10,10 @@ import { capitalize, monthName } from "@/lib/ui/history";
 import { monthInsights, monthKeyOf, shiftMonth, yearInsights, yearOf } from "@/lib/ui/insights";
 import { formatNumber, formatPastDayAndTime } from "@/lib/datetime";
 import { fill, nb } from "@/lib/i18n/nb";
-import { DriveFigure, InsightsHeader, Kpi, PerPersonCard, PeriodNav, PriceNote, signedPercent } from "./parts";
+import { DriveFigure, InsightsHeader, Kpi, PerPersonCard, PeriodNav, PriceNote, WeekBars, signedPercent } from "./parts";
+import { kwhPer100Km, weeklyKm, type WeekKm } from "@/lib/ui/carCharger";
+import { weekStartKey } from "@/lib/ui/history";
+import { HOUSEHOLD_TIME_ZONE, zonedDateTimeToUtc } from "@/lib/datetime";
 import { YearView } from "./YearView";
 import { PendingArea } from "@/components/Pending";
 
@@ -18,6 +21,12 @@ const t = nb.insights;
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const YEAR_RE = /^\d{4}$/;
 const DAY = 86_400_000;
+const WEEKS = 6;
+const osloMidnight = (key: string) => zonedDateTimeToUtc(`${key}T00:00`, HOUSEHOLD_TIME_ZONE);
+const shiftKey = (key: string, days: number) => {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+};
 
 function DayBars({ perDay, label }: { perDay: number[]; label: string }) {
   const max = Math.max(...perDay, 1);
@@ -47,12 +56,16 @@ function DriveCard({
   monthLabel,
   odometer,
   now,
+  weeks,
+  home,
 }: {
   d: MonthDriving;
   prev: MonthDriving;
   monthLabel: string;
   odometer: { km: number; at: Date } | null;
   now: Date;
+  weeks: WeekKm[];
+  home: { value: number; km: number } | null;
 }) {
   const td = t.drive;
   return (
@@ -81,6 +94,12 @@ function DriveCard({
       ) : (
         <p className="mt-2 text-sm text-muted">{td.notEnough}</p>
       )}
+      {home && (
+        <p className="mt-3 text-sm text-text-2" data-testid="home-consumption">
+          {fill(td.homeConsumption, { value: formatNumber(home.value, 1), km: formatNumber(home.km, 0) })}
+        </p>
+      )}
+      <WeekBars weeks={weeks} />
       {prev.enough && (
         <p className="mt-3 text-xs text-muted">
           {t.prevMonthShort}:{" "}
@@ -177,6 +196,34 @@ export default async function InsightsPage({ searchParams }: PageProps<"/insight
   const drive = monthDriving(readings, carSessions, month, capacityKwh, avgPrice(m));
   const drivePrev = monthDriving(readings, carSessions, previous, capacityKwh, avgPrice(monthInsights(records, previous, now)));
   const odometer = latestOdometer(readings, month);
+  // D97 (moved from Innstillinger → Bil): km per week for the WEEKS weeks up to the
+  // month's end (today in the current month), and home charging per 100 km:
+  // each charge refills what was driven since the previous one (wall kWh,
+  // Forvarm left out), over this month's charges.
+  const monthEnd = month === current ? now : new Date(osloMidnight(`${shiftMonth(month, 1)}-01`).getTime() - 1);
+  const lastWeek = weekStartKey(monthEnd);
+  const weeks = weeklyKm(
+    readings,
+    Array.from({ length: WEEKS }, (_, i) => {
+      const key = shiftKey(lastWeek, -7 * (WEEKS - 1 - i));
+      return { key, at: osloMidnight(key) };
+    }),
+    monthEnd,
+  );
+  const homeCharges = carSessions
+    .filter((r) => r.tag !== "preheat" && r.endedAt != null && (r.kwh ?? 0) > 0)
+    .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
+  const firstInMonth = homeCharges.findIndex((r) => monthKeyOf(r.startedAt) === month);
+  const home =
+    firstInMonth < 0
+      ? null
+      : kwhPer100Km(
+          homeCharges
+            .slice(Math.max(0, firstInMonth - 1))
+            .filter((r) => monthKeyOf(r.startedAt) <= month)
+            .map((r) => ({ startedAt: r.startedAt, endedAt: r.endedAt!, kwh: r.kwh! })),
+          readings,
+        );
   const shortPrev = new Intl.DateTimeFormat("nb-NO", { month: "short", timeZone: "UTC" }).format(
     new Date(Date.UTC(py, pm - 1, 15)),
   );
@@ -239,7 +286,7 @@ export default async function InsightsPage({ searchParams }: PageProps<"/insight
         <PerPersonCard split={m} nameById={nameById} />
 
         {(drive.km != null || odometer) && (
-          <DriveCard d={drive} prev={drivePrev} monthLabel={monthName(month)} odometer={odometer} now={now} />
+          <DriveCard d={drive} prev={drivePrev} monthLabel={monthName(month)} odometer={odometer} now={now} weeks={weeks} home={home} />
         )}
 
         <PriceNote grid={grid} />

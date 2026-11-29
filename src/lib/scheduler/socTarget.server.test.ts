@@ -201,4 +201,20 @@ describe("checkSessionReading (automatic, \"Lad med en gang\")", () => {
     expect((await checkSessionReading({ ...base, reading: ours(95, 29), now: at(30) })).kind).toBe("none");
     expect((await checkSessionReading({ ...base, reading: ours(60, 29), now: at(30) })).kind).toBe("none");
   });
+  it("D92 review: the new target aims a point under (79 %), a reading still completes only at 80 %", async () => {
+    // 12.42 kWh = (79 − 52) × 0.46: opened at 52 % aiming at 79 %.
+    const [row] = await db
+      .insert(manualChargeSessions)
+      .values({ chargerId: "c1", kind: "automatic", carId, startedAt: at(0), targetKwh: "12.42", zaptecSessionId: "s1", startEnergyKwh: "0", lastObservedEnergyKwh: "4.6" })
+      .returning();
+    const base = { row, state: charging, deliveredKwh: 4.6, targetPercent: 80, kwhPerPercent: 0.46 };
+    // Baseline 52 % (from the aim); at the reading ~4.53 kWh were in (4.6 − 1 min at 4.4 kW), so ~61.8 %
+    // expected; the car says 70 % -> target = 4.53 + (79 − 70) × 0.46 ≈ 8.67 (80 % would give ≈ 9.13).
+    const re = await checkSessionReading({ ...base, reading: ours(70, 29), now: at(30) });
+    expect(re.kind).toBe("retarget");
+    expect(re.kind === "retarget" && re.targetKwh).toBeCloseTo(4.6 - 4.4 / 60 + 9 * 0.46, 2);
+    expect((await checkSessionReading({ ...base, reading: ours(79, 45), now: at(60) })).kind).not.toBe("complete");
+    expect(await checkSessionReading({ ...base, reading: ours(80, 50), now: at(60) })).toMatchObject({ kind: "complete", percent: 80 });
+  });
 });
+
